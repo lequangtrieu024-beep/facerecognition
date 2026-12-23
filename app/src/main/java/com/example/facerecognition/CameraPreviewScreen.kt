@@ -16,15 +16,18 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -66,13 +69,31 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     val detector = remember { YuNetLiveDetector(context) }
     val embedder = remember { SFaceEmbedder(context) }
     var lastEmbedMs by remember { mutableDoubleStateOf(0.0) }
-    var gallery by remember { mutableStateOf(listOf<GalleryTemplate>()) }
     var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var showDebug by remember { mutableStateOf(true) }
     val matchConfig = remember { MatchConfig(thresholdT = 0.363f, marginM = 0.05f, useMargin = true) }
 
-    // File CSV lưu log thời gian (dùng Locale.US để tránh dấu phẩy thập phân)
+    val db = remember { AppDatabase.getInstance(context) }
+    val personDao = remember { db.personDao() }
+    val scope = rememberCoroutineScope()
+    val persons by personDao.getAllFlow().collectAsState(initial = emptyList())
+    val gallery = remember(persons) {
+        persons.map { p ->
+            GalleryTemplate(
+                id = p.id,
+                name = p.name,
+                embedding = EmbeddingConverter.toFloatArray(p.embedding)
+            )
+        }
+    }
+    // Luôn giữ tham chiếu danh bạ mới nhất cho lambda của ImageAnalysis
+    val latestGallery by rememberUpdatedState(gallery)
+
+    var pendingSamples by remember { mutableStateOf(listOf<FloatArray>()) }
+    var showEnrollDialog by remember { mutableStateOf(false) }
+    var showListDialog by remember { mutableStateOf(false) }
+
     val csvFile = remember {
         File(context.getExternalFilesDir(null), "g3_timing.csv").apply {
             if (!exists()) {
@@ -157,7 +178,7 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                                 if (result.bgrMat != null && result.firstFaceRow != null) {
                                     val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
                                     lastEmbedding = emb.embedding
-                                    matchResult = FaceMatcher.match(emb.embedding, gallery, matchConfig)
+                                    matchResult = FaceMatcher.match(emb.embedding, latestGallery, matchConfig)
                                     embedMs = emb.embedMs
                                     dim = emb.embedding.size
                                     norm = emb.norm
@@ -231,6 +252,7 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             frameWidth = detectResult.frameWidth,
             frameHeight = detectResult.frameHeight
         )
+
         RecognitionInfoPanel(
             matchResult = matchResult,
             detectMs = detectResult.detectMs,
@@ -240,12 +262,60 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             onEnrollSample = {
                 val emb = lastEmbedding
                 if (emb != null) {
-                    val nextId = (gallery.size + 1).toLong()
-                    gallery = gallery + GalleryTemplate(nextId, "User_$nextId", FaceMatcher.l2Normalize(emb))
+                    val updated = pendingSamples + emb
+                    pendingSamples = updated
+                    if (updated.size >= 3) {
+                        showEnrollDialog = true
+                    }
                 }
             },
-            galleryCount = gallery.size,
+            galleryCount = pendingSamples.size,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        // Nút mở danh sách người đã đăng ký trong Room DB
+        Button(
+            onClick = { showListDialog = true },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 24.dp)
+        ) {
+            Text("Danh bạ (${persons.size})")
+        }
+
+        if (showEnrollDialog) {
+            EnrollNameDialog(
+                sampleCount = pendingSamples.size,
+                onDismiss = {
+                    showEnrollDialog = false
+                    pendingSamples = emptyList()
+                },
+                onConfirm = { name ->
+                    val template = EmbeddingConverter.averageAndNormalize(pendingSamples)
+                    val count = pendingSamples.size
+                    scope.launch {
+                        personDao.insert(
+                            PersonEntity(
+                                name = name,
+                                embedding = EmbeddingConverter.toByteArray(template),
+                                sampleCount = count
+                            )
+                        )
+                    }
+                    pendingSamples = emptyList()
+                    showEnrollDialog = false
+                }
+            )
+        }
+
+        if (showListDialog) {
+            PersonListDialog(
+                persons = persons,
+                onDelete = { id ->
+                    scope.launch { personDao.deleteById(id) }
+                },
+                onDismiss = { showListDialog = false }
+            )
+        }
     }
 }
