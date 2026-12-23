@@ -22,6 +22,9 @@ interface PersonDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(person: PersonEntity): Long
 
+    @Query("UPDATE persons SET name = :newName WHERE id = :id")
+    suspend fun updateName(id: Long, newName: String)
+
     @Query("DELETE FROM persons WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

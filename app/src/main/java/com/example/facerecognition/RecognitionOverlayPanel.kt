@@ -1,18 +1,53 @@
 package com.example.facerecognition
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.facerecognition.ui.theme.FacerecognitionTheme
 import java.util.Locale
+
+private val HudSurface = Color(0xFF090F1A).copy(alpha = 0.86f)
+private val HudBorder = Color.White.copy(alpha = 0.14f)
+private val MatchEmerald = Color(0xFF10B981)
+private val MatchTextEmerald = Color(0xFF6EE7B7)
+private val UnknownAmber = Color(0xFFF59E0B)
+private val UnknownTextAmber = Color(0xFFFDE68A)
+private val IdleSlate = Color(0xFFCBD5E1)
+private val AccentCyan = Color(0xFF38BDF8)
+private val PrimaryBlue = Color(0xFF2563EB)
 
 @Composable
 fun RecognitionInfoPanel(
@@ -23,81 +58,393 @@ fun RecognitionInfoPanel(
     onToggleDebug: () -> Unit,
     onEnrollSample: () -> Unit,
     galleryCount: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
-    Column(
+    val statusColor by animateColorAsState(
+        targetValue = when {
+            matchResult?.isMatch == true -> MatchEmerald
+            matchResult != null -> UnknownAmber
+            else -> IdleSlate
+        },
+        animationSpec = tween(220),
+        label = "statusColor",
+    )
+
+    val badgeTextColor by animateColorAsState(
+        targetValue = when {
+            matchResult?.isMatch == true -> MatchTextEmerald
+            matchResult != null -> UnknownTextAmber
+            else -> Color(0xFFE2E8F0)
+        },
+        animationSpec = tween(220),
+        label = "badgeTextColor",
+    )
+
+    val statusLabel = when {
+        matchResult?.isMatch == true -> "ĐÃ KHỚP"
+        matchResult != null -> "CHƯA KHỚP"
+        else -> "CHỜ KHUÔN MẶT"
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "hudPulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulseAlpha",
+    )
+
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(16.dp)
-            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-            .padding(12.dp)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = HudSurface,
+        border = BorderStroke(1.dp, HudBorder),
+        shadowElevation = 12.dp,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = matchResult?.displayName ?: "No face",
-                color = if (matchResult?.isMatch == true) Color.Green else Color.Yellow,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
+        Column(modifier = Modifier.padding(14.dp)) {
+            // Hàng trạng thái nhận diện + nút bật/tắt Debug
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Canvas(modifier = Modifier.size(18.dp)) {
+                        drawCircle(
+                            color = statusColor.copy(alpha = pulseAlpha * 0.35f),
+                            radius = size.minDimension / 2f,
+                        )
+                        drawCircle(
+                            color = statusColor,
+                            radius = 4.5.dp.toPx(),
+                        )
+                    }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onEnrollSample) {
-                    Text("Lưu mẫu ($galleryCount)")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = matchResult?.displayName ?: "No face",
+                            color = if (matchResult?.isMatch == true) MatchTextEmerald else Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = statusColor.copy(alpha = 0.20f),
+                        ) {
+                            Text(
+                                text = statusLabel,
+                                color = badgeTextColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
-                Button(onClick = onToggleDebug) {
-                    Text(if (showDebug) "Debug: ON" else "Debug: OFF")
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (showDebug) AccentCyan.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.09f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showDebug) AccentCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleDebug),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Canvas(modifier = Modifier.size(7.dp)) {
+                            drawCircle(color = if (showDebug) AccentCyan else IdleSlate)
+                        }
+                        Text(
+                            text = if (showDebug) "Debug: ON" else "Debug: OFF",
+                            color = if (showDebug) Color(0xFFBAE6FD) else Color(0xFFE2E8F0),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            // Quy tắc TC4: CHỈ hiển thị cosine similarity thô, KHÔNG nhân 100, KHÔNG dùng "%"
+            if (matchResult?.top1Id != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val animatedScore by animateFloatAsState(
+                    targetValue = matchResult.top1Score.coerceIn(0f, 1f),
+                    animationSpec = tween(180),
+                    label = "cosineScore",
+                )
+                val barColor = if (matchResult.isMatch) MatchEmerald else UnknownAmber
+
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Tương đồng (cosine): %.3f (ngưỡng %.3f)",
+                        matchResult.top1Score,
+                        matchResult.thresholdT,
+                    ),
+                    color = Color(0xFFF1F5F9),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp),
+                ) {
+                    val trackHeight = 5.dp.toPx()
+                    val trackTop = (size.height - trackHeight) / 2f
+                    val radius = trackHeight / 2f
+
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.14f),
+                        topLeft = Offset(0f, trackTop),
+                        size = Size(size.width, trackHeight),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+
+                    val fillWidth = (size.width * animatedScore).coerceIn(0f, size.width)
+                    if (fillWidth > 0f) {
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(fillWidth, trackHeight),
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
+                    }
+
+                    // Vạch đánh dấu vị trí ngưỡng T
+                    val thresholdX = (size.width * matchResult.thresholdT.coerceIn(0f, 1f))
+                        .coerceIn(2.dp.toPx(), size.width - 2.dp.toPx())
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(thresholdX - 1.dp.toPx(), 0f),
+                        size = Size(2.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                    )
+                }
+            }
+
+            // Thanh lấy mẫu đăng ký khuôn mặt
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.07f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Thu thập mẫu đăng ký",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(6.dp),
+                            ) {
+                                val gap = 5.dp.toPx()
+                                val radius = size.height / 2f
+                                var curX = 0f
+                                repeat(3) { index ->
+                                    val filled = index < galleryCount
+                                    val segWidth = if (filled) 18.dp.toPx() else 10.dp.toPx()
+                                    drawRoundRect(
+                                        color = if (filled) AccentCyan else Color.White.copy(alpha = 0.24f),
+                                        topLeft = Offset(curX, 0f),
+                                        size = Size(segWidth, size.height),
+                                        cornerRadius = CornerRadius(radius, radius),
+                                    )
+                                    curX += segWidth + gap
+                                }
+                            }
+                            Text(
+                                text = "$galleryCount/3",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = PrimaryBlue,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onEnrollSample),
+                    ) {
+                        Text(
+                            text = "Lưu mẫu ($galleryCount)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            // Chế độ Debug (chỉ dùng khi test/đánh giá, ẩn khi demo)
+            AnimatedVisibility(
+                visible = showDebug && matchResult != null,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+            ) {
+                if (matchResult != null) {
+                    Column {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = Color.White.copy(alpha = 0.12f),
+                        )
+                        val top2Str = matchResult.top2Score?.let {
+                            String.format(Locale.US, "%.3f", it)
+                        } ?: "N/A"
+                        val marginStr = matchResult.margin?.let {
+                            String.format(Locale.US, "%.3f", it)
+                        } ?: "N/A"
+
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "top1: %s (%.3f) | top2: %s | margin: %s | T=%.3f, M=%.3f",
+                                matchResult.top1Name ?: "null",
+                                matchResult.top1Score,
+                                top2Str,
+                                marginStr,
+                                matchResult.thresholdT,
+                                matchResult.marginM,
+                            ),
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LatencyBadge(
+                                label = "det",
+                                value = String.format(Locale.US, "%.1f ms", detectMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                            LatencyBadge(
+                                label = "emb",
+                                value = String.format(Locale.US, "%.1f ms", embedMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                            LatencyBadge(
+                                label = "match",
+                                value = String.format(Locale.US, "%.2f ms", matchResult.matchMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
 
-        // Quy tắc TC4: CHỈ hiển thị cosine similarity thô, KHÔNG nhân 100, KHÔNG dùng "%"
-        if (matchResult != null && matchResult.top1Id != null) {
+@Composable
+private fun LatencyBadge(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = String.format(
-                    Locale.US,
-                    "Tương đồng (cosine): %.3f (ngưỡng %.3f)",
-                    matchResult.top1Score,
-                    matchResult.thresholdT
-                ),
-                color = Color.White,
-                fontSize = 14.sp
+                text = label,
+                color = Color(0xFFCBD5E1),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = value,
+                color = Color(0xFFF8FAFC),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
             )
         }
+    }
+}
 
-        // Chế độ Debug (chỉ dùng khi test/đánh giá, ẩn khi demo)
-        if (showDebug && matchResult != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            val top2Str = matchResult.top2Score?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"
-            val marginStr = matchResult.margin?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "top1: %s (%.3f) | top2: %s | margin: %s | T=%.3f, M=%.3f",
-                    matchResult.top1Name ?: "null",
-                    matchResult.top1Score,
-                    top2Str,
-                    marginStr,
-                    matchResult.thresholdT,
-                    matchResult.marginM
-                ),
-                color = Color.Cyan,
-                fontSize = 12.sp
-            )
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "det: %.1f ms | emb: %.1f ms | match: %.2f ms",
-                    detectMs,
-                    embedMs,
-                    matchResult.matchMs
-                ),
-                color = Color.LightGray,
-                fontSize = 12.sp
-            )
-        }
+@Preview(name = "Recognition HUD Matched")
+@Composable
+private fun RecognitionInfoPanelPreview() {
+    FacerecognitionTheme {
+        RecognitionInfoPanel(
+            matchResult = MatchResult(
+                isMatch = true,
+                displayName = "Minh Anh",
+                top1Id = 1L,
+                top1Name = "Minh Anh",
+                top1Score = 0.612f,
+                top2Score = 0.248f,
+                margin = 0.364f,
+                matchMs = 0.42,
+                thresholdT = 0.363f,
+                marginM = 0.05f,
+            ),
+            detectMs = 18.4,
+            embedMs = 24.7,
+            showDebug = true,
+            onToggleDebug = {},
+            onEnrollSample = {},
+            galleryCount = 2,
+        )
     }
 }

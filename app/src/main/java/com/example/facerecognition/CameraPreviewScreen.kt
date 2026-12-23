@@ -14,16 +14,50 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -31,8 +65,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 
 @Composable
 fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
@@ -59,11 +91,9 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     }
 
     if (!hasCameraPermission) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                Text("Cấp quyền Camera")
-            }
-        }
+        CameraPermissionPrompt(
+            onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+        )
         return
     }
 
@@ -262,7 +292,32 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
         FaceOverlay(
             faces = detectResult.faces,
             frameWidth = detectResult.frameWidth,
-            frameHeight = detectResult.frameHeight
+            frameHeight = detectResult.frameHeight,
+            isMatch = matchResult?.isMatch
+        )
+
+        // Lớp gradient nhẹ ở mép trên & dưới giúp HUD luôn nổi bật trên mọi nền camera
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(130.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                    )
+                )
         )
 
         RecognitionInfoPanel(
@@ -285,20 +340,14 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        // Nút mở danh sách người đã đăng ký trong Room DB
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Button(onClick = { showListDialog = true }) {
-                Text("Danh bạ (${persons.size})")
-            }
-            Button(onClick = { showEvalDialog = true }) {
-                Text(if (evalSession.isRecording) "REC: ${evalSession.condition}" else "Eval CSV")
-            }
-        }
+        // Thanh điều khiển nổi phía dưới
+        CameraBottomDock(
+            personCount = persons.size,
+            evalSession = evalSession,
+            onOpenList = { showListDialog = true },
+            onOpenEval = { showEvalDialog = true },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
 
         if (showEvalDialog) {
             EvalControlDialog(
@@ -340,11 +389,293 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
         if (showListDialog) {
             PersonListDialog(
                 persons = persons,
+                onRename = { id, newName ->
+                    scope.launch { personDao.updateName(id, newName) }
+                    matchResult = matchResult?.let { current ->
+                        if (current.top1Id == id) {
+                            current.copy(
+                                top1Name = newName,
+                                displayName = if (current.isMatch) newName else current.displayName
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                },
                 onDelete = { id ->
                     scope.launch { personDao.deleteById(id) }
                 },
                 onDismiss = { showListDialog = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun CameraPermissionPrompt(
+    onRequestPermission: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF090D16), Color(0xFF111827))
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF131B2E),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            shadowElevation = 16.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2563EB).copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(34.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                        val color = Color(0xFF38BDF8)
+
+                        drawRoundRect(
+                            color = color,
+                            topLeft = Offset(w * 0.08f, h * 0.24f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.84f, h * 0.62f),
+                            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                            style = stroke
+                        )
+                        drawCircle(
+                            color = color,
+                            radius = w * 0.17f,
+                            center = Offset(w * 0.5f, h * 0.55f),
+                            style = stroke
+                        )
+                        drawLine(
+                            color = color,
+                            start = Offset(w * 0.34f, h * 0.24f),
+                            end = Offset(w * 0.41f, h * 0.13f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = color,
+                            start = Offset(w * 0.41f, h * 0.13f),
+                            end = Offset(w * 0.59f, h * 0.13f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = color,
+                            start = Offset(w * 0.59f, h * 0.13f),
+                            end = Offset(w * 0.66f, h * 0.24f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Text(
+                    text = "Quyền truy cập Camera",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Ứng dụng cần quyền camera để phát hiện và nhận diện khuôn mặt theo thời gian thực.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                Button(
+                    onClick = onRequestPermission,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2563EB),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                ) {
+                    Text(
+                        text = "Cấp quyền Camera",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraBottomDock(
+    personCount: Int,
+    evalSession: EvalSession,
+    onOpenList: () -> Unit,
+    onOpenEval: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val recTransition = rememberInfiniteTransition(label = "recPulse")
+    val recAlpha by recTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "recAlpha"
+    )
+
+    Surface(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = Color(0xFF0B111E).copy(alpha = 0.82f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 12.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.White.copy(alpha = 0.10f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenList)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
+                        val c = Color(0xFFE2E8F0)
+                        drawCircle(
+                            color = c,
+                            radius = w * 0.2f,
+                            center = Offset(w * 0.5f, h * 0.32f),
+                            style = stroke
+                        )
+                        drawArc(
+                            color = c,
+                            startAngle = 195f,
+                            sweepAngle = 150f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.14f, h * 0.56f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.52f),
+                            style = stroke
+                        )
+                    }
+                    Text(
+                        text = "Danh bạ",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF38BDF8).copy(alpha = 0.20f)
+                    ) {
+                        Text(
+                            text = "$personCount",
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = if (evalSession.isRecording) {
+                    Color(0xFFEF4444).copy(alpha = 0.22f)
+                } else {
+                    Color.White.copy(alpha = 0.10f)
+                },
+                border = if (evalSession.isRecording) {
+                    BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f))
+                } else {
+                    null
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenEval)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (evalSession.isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444).copy(alpha = recAlpha))
+                        )
+                    } else {
+                        Canvas(modifier = Modifier.size(16.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
+                            val c = Color(0xFFCBD5E1)
+                            val path = Path().apply {
+                                moveTo(w * 0.15f, h * 0.85f)
+                                lineTo(w * 0.85f, h * 0.85f)
+                                moveTo(w * 0.25f, h * 0.65f)
+                                lineTo(w * 0.25f, h * 0.45f)
+                                moveTo(w * 0.50f, h * 0.65f)
+                                lineTo(w * 0.50f, h * 0.22f)
+                                moveTo(w * 0.75f, h * 0.65f)
+                                lineTo(w * 0.75f, h * 0.36f)
+                            }
+                            drawPath(path, color = c, style = stroke)
+                        }
+                    }
+
+                    Text(
+                        text = if (evalSession.isRecording) "REC: ${evalSession.condition}" else "Eval CSV",
+                        color = if (evalSession.isRecording) Color(0xFFFCA5A5) else Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }
