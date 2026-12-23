@@ -26,6 +26,9 @@
 [//]: # (Ảnh chụp màn hình: docs/eval/g1_emulator_logcat.png)
 
 
+
+
+
 ### 2. Kết quả trên Điện thoại thật
 - **Thiết bị:** OPPO CPH2325 (`BM7DDAVSQG9LGULV`), Android 13
 - **Trạng thái load model:** OK (`OpenCV initLocal OK`)
@@ -36,5 +39,47 @@
   2026-12-22 16:44:15.960 7896-7896 GateG1  com.example.facerecognition  I  OpenCV initLocal OK
   2026-12-22 16:44:16.771 7896-7896 GateG1  com.example.facerecognition  I  Image: 960x1280 | Faces: 1 | detect_ms: 670,11
   2026-12-22 16:44:16.774 7896-7896 GateG1  com.example.facerecognition  I  Face #0 bbox=(352.2611083984375, 416.7420654296875, 330.5512390136719, 440.7...)
-
 [//]: # (    Ảnh chụp màn hình: docs/eval/g1_device_logcat.png)
+
+
+
+
+
+## Gate G2 — YuNet Live Detection & BBox Overlay (Ngày 4)
+
+- **Ngày thực hiện:** 2026-12-23
+- **Model:** `face_detection_yunet_2023mar.onnx` (OpenCV 4.14.0)
+- **Độ phân giải `ImageAnalysis`:** `480x640` (sau khi xoay + lật gương `front=true`)
+- **Trạng thái:** **PASS**
+
+### 1. Kết quả trên Emulator (`emulator-5554`, PID `5739`)
+- **Khung xanh bám mặt:** Đạt (`Faces: 0` → `Faces: 1`)
+- **Thời gian detect (`detect_ms`):** `19.43 – 217.91 ms`
+- **Logcat thực tế:**
+  ```text
+  2026-12-23 09:49:54.149  5739-5787  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 0 | detect_ms: 19.43 | front=true
+  2026-12-23 09:49:54.690  5739-5787  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 204.50 | front=true
+  2026-12-23 09:49:55.355  5739-5787  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 28.05 | front=true
+[//]: # (  Ảnh chụp màn hình: docs/eval/g2_emulator.png)
+
+
+
+
+
+### 2. Kết quả trên Điện thoại thật (OPPO CPH2325, Android 13)
+- **Thiết bị:** OPPO CPH2325 (PID `9196`)
+- **Độ phân giải khung hình:** `480x640` (`front=true`)
+- **Khung xanh bám mặt:** Đạt (`Faces: 1` liên tục)
+- **Thời gian detect (`detect_ms`):** `97.87 – 287.16 ms` (phổ biến quanh ~110–160 ms)
+- **Trạng thái:** **PASS**
+- **Logcat thực tế:**
+  ```text
+  2026-12-23 09:50:51.359  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 222,00 | front=true
+  2026-12-23 09:50:51.660  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 287,16 | front=true
+  2026-12-23 09:50:51.868  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 193,93 | front=true
+  2026-12-23 09:50:51.997  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 109,41 | front=true
+  2026-12-23 09:50:52.130  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 121,77 | front=true
+  2026-12-23 09:50:53.442  9196-9403  GateG2  com.example.facerecognition  I  Frame 480x640 | Faces: 1 | detect_ms: 111,58 | front=true
+[//]: # (Ảnh chụp màn hình: docs/eval/g2_device.png)
+
+

@@ -63,9 +63,14 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     }
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val detector = remember { YuNetLiveDetector(context) }
+    var detectResult by remember { mutableStateOf(DetectResult(emptyList(), 0, 0, 0.0)) }
 
     DisposableEffect(Unit) {
-        onDispose { analysisExecutor.shutdown() }
+        onDispose {
+            analysisExecutor.shutdown()
+            detector.release()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -129,13 +134,15 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                             lastFrameTimeMs = now
                             try {
                                 val mat = imageProxy.toRotatedRgbaMat(isFrontCamera = actualIsFront)
+                                val result = detector.detect(mat)
+                                detectResult = result
                                 Log.i(
-                                    "CamX",
-                                    "Frame OK: ${mat.cols()}x${mat.rows()} | rot=${imageProxy.imageInfo.rotationDegrees} | front=$actualIsFront | type=${mat.type()}"
+                                    "GateG2",
+                                    "Frame ${result.frameWidth}x${result.frameHeight} | Faces: ${result.faces.size} | detect_ms: ${"%.2f".format(result.detectMs)} | front=$actualIsFront"
                                 )
                                 mat.release()
                             } catch (e: Exception) {
-                                Log.e("CamX", "Convert frame failed", e)
+                                Log.e("GateG2", "Detect live failed", e)
                             }
                         }
                         imageProxy.close()
@@ -159,8 +166,14 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             }
         )
 
+        FaceOverlay(
+            faces = detectResult.faces,
+            frameWidth = detectResult.frameWidth,
+            frameHeight = detectResult.frameHeight
+        )
+
         Text(
-            text = "CameraX Live Preview (Day 3)",
+            text = "G2 Live | Faces: ${detectResult.faces.size} | detect: ${"%.1f".format(detectResult.detectMs)} ms",
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(16.dp)
