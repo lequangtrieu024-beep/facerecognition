@@ -20,7 +20,9 @@ data class DetectResult(
     val faces: List<FaceBox>,
     val frameWidth: Int,
     val frameHeight: Int,
-    val detectMs: Double
+    val detectMs: Double,
+    val bgrMat: Mat? = null,
+    val firstFaceRow: Mat? = null
 )
 
 class YuNetLiveDetector(
@@ -51,7 +53,6 @@ class YuNetLiveDetector(
     fun detect(rgbaMat: Mat): DetectResult {
         val startNs = System.nanoTime()
 
-        // YuNet yêu cầu ảnh đầu vào BGR
         Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
 
         val w = bgrMat.cols()
@@ -66,7 +67,9 @@ class YuNetLiveDetector(
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
         val results = mutableListOf<FaceBox>()
+        var firstRow: Mat? = null
         if (facesMat.rows() > 0) {
+            firstRow = facesMat.row(0).clone()
             for (i in 0 until facesMat.rows()) {
                 val x = facesMat.get(i, 0)[0].toFloat()
                 val y = facesMat.get(i, 1)[0].toFloat()
@@ -81,7 +84,9 @@ class YuNetLiveDetector(
             faces = results,
             frameWidth = w,
             frameHeight = h,
-            detectMs = elapsedMs
+            detectMs = elapsedMs,
+            bgrMat = bgrMat,
+            firstFaceRow = firstRow
         )
     }
 

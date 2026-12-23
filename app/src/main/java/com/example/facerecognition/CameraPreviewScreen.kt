@@ -28,6 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import java.io.File
+import java.util.Locale
 
 @Composable
 fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
@@ -64,12 +69,25 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val detector = remember { YuNetLiveDetector(context) }
+    val embedder = remember { SFaceEmbedder(context) }
+    var lastEmbedMs by remember { mutableDoubleStateOf(0.0) }
+    var lastEmbedDim by remember { mutableIntStateOf(0) }
+
+// File CSV lưu log thời gian (dùng Locale.US để tránh dấu phẩy thập phân)
+    val csvFile = remember {
+        File(context.getExternalFilesDir(null), "g3_timing.csv").apply {
+            if (!exists()) {
+                writeText("timestamp_ms,frame_w,frame_h,faces,detect_ms,embed_ms,total_ms,dim,norm\n")
+            }
+        }
+    }
     var detectResult by remember { mutableStateOf(DetectResult(emptyList(), 0, 0, 0.0)) }
 
     DisposableEffect(Unit) {
         onDispose {
             analysisExecutor.shutdown()
             detector.release()
+            embedder.release()
         }
     }
 
@@ -135,14 +153,56 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                             try {
                                 val mat = imageProxy.toRotatedRgbaMat(isFrontCamera = actualIsFront)
                                 val result = detector.detect(mat)
+                                var embedMs = 0.0
+                                var dim = 0
+                                var norm = 0f
+
+                                if (result.bgrMat != null && result.firstFaceRow != null) {
+                                    val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
+                                    embedMs = emb.embedMs
+                                    dim = emb.embedding.size
+                                    norm = emb.norm
+                                    result.firstFaceRow.release()
+                                }
+
                                 detectResult = result
+                                lastEmbedMs = embedMs
+                                lastEmbedDim = dim
+
+                                val totalMs = result.detectMs + embedMs
+                                val line = String.format(
+                                    Locale.US,
+                                    "%d,%d,%d,%d,%.2f,%.2f,%.2f,%d,%.4f\n",
+                                    System.currentTimeMillis(),
+                                    result.frameWidth,
+                                    result.frameHeight,
+                                    result.faces.size,
+                                    result.detectMs,
+                                    embedMs,
+                                    totalMs,
+                                    dim,
+                                    norm
+                                )
+                                csvFile.appendText(line)
+
                                 Log.i(
-                                    "GateG2",
-                                    "Frame ${result.frameWidth}x${result.frameHeight} | Faces: ${result.faces.size} | detect_ms: ${"%.2f".format(result.detectMs)} | front=$actualIsFront"
+                                    "GateG3",
+                                    String.format(
+                                        Locale.US,
+                                        "Frame %dx%d | Faces: %d | detect: %.2f ms | embed: %.2f ms | total: %.2f ms | dim=%d | norm=%.3f",
+                                        result.frameWidth,
+                                        result.frameHeight,
+                                        result.faces.size,
+                                        result.detectMs,
+                                        embedMs,
+                                        totalMs,
+                                        dim,
+                                        norm
+                                    )
                                 )
                                 mat.release()
                             } catch (e: Exception) {
-                                Log.e("GateG2", "Detect live failed", e)
+                                Log.e("GateG3", "G3 detect+embed failed", e)
                             }
                         }
                         imageProxy.close()
@@ -171,12 +231,24 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             frameWidth = detectResult.frameWidth,
             frameHeight = detectResult.frameHeight
         )
-
         Text(
-            text = "G2 Live | Faces: ${detectResult.faces.size} | detect: ${"%.1f".format(detectResult.detectMs)} ms",
+            text = String.format(
+                Locale.US,
+                "G3 Live | Faces: %d | det: %.1f ms | emb: %.1f ms | dim: %d",
+                detectResult.faces.size,
+                detectResult.detectMs,
+                lastEmbedMs,
+                lastEmbedDim
+            ),
+            color = Color.Green,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(16.dp)
+                .background(
+                    color = Color.Black.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
 }
