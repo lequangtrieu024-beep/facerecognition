@@ -16,23 +16,18 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import java.util.concurrent.Executors
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 
 @Composable
 fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
@@ -71,9 +66,13 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     val detector = remember { YuNetLiveDetector(context) }
     val embedder = remember { SFaceEmbedder(context) }
     var lastEmbedMs by remember { mutableDoubleStateOf(0.0) }
-    var lastEmbedDim by remember { mutableIntStateOf(0) }
+    var gallery by remember { mutableStateOf(listOf<GalleryTemplate>()) }
+    var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
+    var matchResult by remember { mutableStateOf<MatchResult?>(null) }
+    var showDebug by remember { mutableStateOf(true) }
+    val matchConfig = remember { MatchConfig(thresholdT = 0.363f, marginM = 0.05f, useMargin = true) }
 
-// File CSV lưu log thời gian (dùng Locale.US để tránh dấu phẩy thập phân)
+    // File CSV lưu log thời gian (dùng Locale.US để tránh dấu phẩy thập phân)
     val csvFile = remember {
         File(context.getExternalFilesDir(null), "g3_timing.csv").apply {
             if (!exists()) {
@@ -129,7 +128,6 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
 
-                    // Chọn độ phân giải ~640x480 để tối ưu tốc độ YuNet ở Ngày 4
                     val resolutionSelector = ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
@@ -147,7 +145,6 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                     var lastFrameTimeMs = 0L
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         val now = System.currentTimeMillis()
-                        // Throttle ~10–15 fps (tối thiểu 80ms giữa 2 frame)
                         if (now - lastFrameTimeMs >= 80L) {
                             lastFrameTimeMs = now
                             try {
@@ -159,15 +156,18 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
 
                                 if (result.bgrMat != null && result.firstFaceRow != null) {
                                     val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
+                                    lastEmbedding = emb.embedding
+                                    matchResult = FaceMatcher.match(emb.embedding, gallery, matchConfig)
                                     embedMs = emb.embedMs
                                     dim = emb.embedding.size
                                     norm = emb.norm
                                     result.firstFaceRow.release()
+                                } else {
+                                    matchResult = null
                                 }
 
                                 detectResult = result
                                 lastEmbedMs = embedMs
-                                lastEmbedDim = dim
 
                                 val totalMs = result.detectMs + embedMs
                                 val line = String.format(
@@ -231,24 +231,21 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             frameWidth = detectResult.frameWidth,
             frameHeight = detectResult.frameHeight
         )
-        Text(
-            text = String.format(
-                Locale.US,
-                "G3 Live | Faces: %d | det: %.1f ms | emb: %.1f ms | dim: %d",
-                detectResult.faces.size,
-                detectResult.detectMs,
-                lastEmbedMs,
-                lastEmbedDim
-            ),
-            color = Color.Green,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(16.dp)
-                .background(
-                    color = Color.Black.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(8.dp)
-                )
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+        RecognitionInfoPanel(
+            matchResult = matchResult,
+            detectMs = detectResult.detectMs,
+            embedMs = lastEmbedMs,
+            showDebug = showDebug,
+            onToggleDebug = { showDebug = !showDebug },
+            onEnrollSample = {
+                val emb = lastEmbedding
+                if (emb != null) {
+                    val nextId = (gallery.size + 1).toLong()
+                    gallery = gallery + GalleryTemplate(nextId, "User_$nextId", FaceMatcher.l2Normalize(emb))
+                }
+            },
+            galleryCount = gallery.size,
+            modifier = Modifier.align(Alignment.TopCenter)
         )
     }
 }

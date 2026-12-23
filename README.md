@@ -22,3 +22,12 @@
    ```bash
    emulator -list-avds
    emulator -avd <ten_avd> -camera-back webcam0
+
+
+
+## Cách tính điểm & Quy tắc hiển thị (Similarity ≠ Xác suất)
+
+- Ứng dụng chuẩn hóa L2 vector embedding 128 chiều từ SFace (`e = v / ||v||_2`) và so khớp bằng **Cosine Similarity**: `s = q · t_i` (giá trị trong `[-1, 1]`).
+- Quyết định **Khớp** khi `top1 >= T` và `margin = top1 - top2 >= M` (chỉ áp dụng `margin` khi danh bạ có ≥ 2 người); ngược lại trả về `"Unknown"`.
+- **Quan trọng:** Giá trị `cosine similarity` **không phải xác suất nhận diện đúng**, không nhân 100 và không hiển thị `%` khi chưa calibration (Platt scaling / logistic).
+- Ngưỡng mặc định `T = 0.363` chỉ là điểm khởi đầu tham khảo từ OpenCV `FaceRecognizerSF`, sẽ được hiệu chỉnh lại bằng dữ liệu thực tế ở Ngày 10–11.
