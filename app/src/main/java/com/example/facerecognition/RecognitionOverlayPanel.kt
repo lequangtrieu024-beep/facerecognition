@@ -42,12 +42,12 @@ import java.util.Locale
 private val HudSurface = Color(0xFF090F1A).copy(alpha = 0.86f)
 private val HudBorder = Color.White.copy(alpha = 0.14f)
 private val MatchEmerald = Color(0xFF10B981)
-private val MatchTextEmerald = Color(0xFF6EE7B7)
-private val UnknownAmber = Color(0xFFF59E0B)
+private val MatchTextEmerald = Color(0xBF6EE78C)
+private val UnknownAmber = Color(0xFFF5F10B)
 private val UnknownTextAmber = Color(0xFFFDE68A)
-private val IdleSlate = Color(0xFFCBD5E1)
-private val AccentCyan = Color(0xFF38BDF8)
-private val PrimaryBlue = Color(0xFF2563EB)
+private val IdleSlate = Color(0xFF3F51B5)
+private val AccentCyan = Color(0x9F22FFCB)
+private val PrimaryBlue = Color(0xFF21F375)
 
 @Composable
 fun RecognitionInfoPanel(
@@ -74,7 +74,7 @@ fun RecognitionInfoPanel(
         targetValue = when {
             matchResult?.isMatch == true -> MatchTextEmerald
             matchResult != null -> UnknownTextAmber
-            else -> Color(0xFFE2E8F0)
+            else -> Color(0xFFF0E2F0)
         },
         animationSpec = tween(220),
         label = "badgeTextColor",
@@ -297,7 +297,7 @@ fun RecognitionInfoPanel(
                             }
                             Text(
                                 text = "$galleryCount/3",
-                                color = Color(0xFFCBD5E1),
+                                color = Color(0xFFCBE1CB),
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                             )
