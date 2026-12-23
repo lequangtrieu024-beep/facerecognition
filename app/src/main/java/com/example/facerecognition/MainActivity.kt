@@ -18,14 +18,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         runGateG1SmokeTest(this)
         enableEdgeToEdge()
+        if (org.opencv.android.OpenCVLoader.initLocal()) {
+            android.util.Log.i("CamX", "OpenCV initLocal OK")
+        }
+
         setContent {
             FacerecognitionTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "HELLO",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+                CameraPreviewScreen(useFrontCamera = true) // đổi thành false nếu test webcam sau trên AVD
             }
         }
     }
