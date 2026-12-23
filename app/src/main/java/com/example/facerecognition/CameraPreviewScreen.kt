@@ -31,6 +31,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 
 @Composable
 fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
@@ -73,6 +75,10 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var showDebug by remember { mutableStateOf(true) }
     val matchConfig = remember { MatchConfig(thresholdT = 0.363f, marginM = 0.05f, useMargin = true) }
+    val evalLogger = remember { EvalLogger(context) }
+    var evalSession by remember { mutableStateOf(EvalSession()) }
+    var showEvalDialog by remember { mutableStateOf(false) }
+    val latestEvalSession by rememberUpdatedState(evalSession)
 
     val db = remember { AppDatabase.getInstance(context) }
     val personDao = remember { db.personDao() }
@@ -189,6 +195,12 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
 
                                 detectResult = result
                                 lastEmbedMs = embedMs
+                                evalLogger.logFrame(
+                                    session = latestEvalSession,
+                                    detectResult = result,
+                                    embedMs = embedMs,
+                                    matchResult = matchResult
+                                )
 
                                 val totalMs = result.detectMs + embedMs
                                 val line = String.format(
@@ -274,13 +286,30 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
         )
 
         // Nút mở danh sách người đã đăng ký trong Room DB
-        Button(
-            onClick = { showListDialog = true },
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp)
+                .padding(bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Danh bạ (${persons.size})")
+            Button(onClick = { showListDialog = true }) {
+                Text("Danh bạ (${persons.size})")
+            }
+            Button(onClick = { showEvalDialog = true }) {
+                Text(if (evalSession.isRecording) "REC: ${evalSession.condition}" else "Eval CSV")
+            }
+        }
+
+        if (showEvalDialog) {
+            EvalControlDialog(
+                currentSession = evalSession,
+                logPath = evalLogger.file.name,
+                onUpdateAndClose = { updated ->
+                    evalSession = updated
+                    showEvalDialog = false
+                },
+                onDismiss = { showEvalDialog = false }
+            )
         }
 
         if (showEnrollDialog) {
