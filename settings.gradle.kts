@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "facerecognition"
 include(":app")
+include(":opencv")

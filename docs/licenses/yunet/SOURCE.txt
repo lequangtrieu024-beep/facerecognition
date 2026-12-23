@@ -1,0 +1,9 @@
+Thành phần: YuNet (face detection)
+File: face_detection_yunet_2023mar.onnx (232,589 bytes)
+Nguồn OpenCV Zoo: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+Commit OpenCV Zoo: eb9f4f2d4b79b58e5513b5d25d5f0243a8357bf4 (2026-08-12)
+Nguồn huấn luyện gốc: ShiqiYu/libfacedetection.train
+Commit gốc: a61a428929148171b488f6e62db922816e7c33a1f1116a7 (repo gốc dùng BSD-3-Clause; thư mục model trong OpenCV Zoo phát hành dưới MIT License)
+Ngày tải: 2026-12-22
+SHA-256: 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+License: MIT
