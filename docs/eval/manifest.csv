@@ -1,0 +1,6 @@
+clip_id,subject_id,role,condition,distance_cm,light_level,device,has_face,face_count,notes
+C1_S01_01,S01,enrolled,C1,60,normal,OPPO_CPH2325,true,1,chinh dien sang phong
+C2_S01_01,S01,enrolled,C2,60,low,OPPO_CPH2325,true,1,tat bot den / nguoc sang
+C3_S01_left,S01,enrolled,C3,60,normal,OPPO_CPH2325,true,1,quay trai ~30-45 do
+C3_S01_right,S01,enrolled,C3,60,normal,OPPO_CPH2325,true,1,quay phai ~30-45 do
+C1_U01_01,U01,impostor,C1,60,normal,OPPO_CPH2325,true,1,nguoi la chinh dien
