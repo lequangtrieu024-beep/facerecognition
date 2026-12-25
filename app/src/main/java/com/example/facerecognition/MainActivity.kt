@@ -19,7 +19,10 @@ class MainActivity : ComponentActivity() {
         runGateG1SmokeTest(this)
         enableEdgeToEdge()
         if (org.opencv.android.OpenCVLoader.initLocal()) {
-            android.util.Log.i("CamX", "OpenCV initLocal OK")
+            // Giới hạn số luồng OpenCV (tối đa 4) để tránh tranh chấp cụm nhân và quá nhiệt (thermal throttling)
+            val optimalThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+            org.opencv.core.Core.setNumThreads(optimalThreads)
+            android.util.Log.i("CamX", "OpenCV initLocal OK | threads=$optimalThreads")
         }
 
         setContent {

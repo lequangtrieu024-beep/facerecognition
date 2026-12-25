@@ -1,8 +1,12 @@
 package com.example.facerecognition
 
 import android.content.Context
+import android.util.Log
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileWriter
 import java.util.Locale
+import java.util.concurrent.Executors
 
 data class EvalSession(
     val clipId: String = "clip_01",
@@ -13,21 +17,32 @@ data class EvalSession(
 
 class EvalLogger(context: Context) {
     val file: File = File(context.getExternalFilesDir(null), "eval_log.csv")
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var writer: BufferedWriter? = null
 
     init {
-        ensureHeader()
-    }
-
-    private fun ensureHeader() {
-        if (!file.exists() || file.length() == 0L) {
-            file.writeText(
-                "timestamp_ms,clip_id,subject_gt,condition,face_detected,bbox," +
-                        "detect_ms,embed_ms,match_ms,top1_id,top1_s,top2_s,margin,decision,threshold_T\n"
-            )
+        ioExecutor.execute {
+            ensureHeaderAndOpen()
         }
     }
 
-    @Synchronized
+    private fun ensureHeaderAndOpen() {
+        try {
+            val needHeader = !file.exists() || file.length() == 0L
+            val w = BufferedWriter(FileWriter(file, true))
+            if (needHeader) {
+                w.write(
+                    "timestamp_ms,clip_id,subject_gt,condition,face_detected,bbox," +
+                            "detect_ms,embed_ms,match_ms,top1_id,top1_s,top2_s,margin,decision,threshold_T\n"
+                )
+                w.flush()
+            }
+            writer = w
+        } catch (e: Exception) {
+            Log.e("EvalLogger", "Failed to open eval_log.csv", e)
+        }
+    }
+
     fun logFrame(
         session: EvalSession,
         detectResult: DetectResult,
@@ -36,6 +51,7 @@ class EvalLogger(context: Context) {
     ) {
         if (!session.isRecording) return
 
+        val nowMs = System.currentTimeMillis()
         val faceDetected = detectResult.faces.isNotEmpty()
         val bboxStr = if (faceDetected) {
             val f = detectResult.faces[0]
@@ -55,7 +71,7 @@ class EvalLogger(context: Context) {
         val line = String.format(
             Locale.US,
             "%d,%s,%s,%s,%b,%s,%.2f,%.2f,%.2f,%s,%.4f,%s,%s,%s,%.3f\n",
-            System.currentTimeMillis(),
+            nowMs,
             session.clipId,
             session.subjectGt,
             session.condition,
@@ -71,6 +87,34 @@ class EvalLogger(context: Context) {
             decision,
             thresholdT
         )
-        file.appendText(line)
+
+        // Ghi bất đồng bộ để không chặn luồng phân tích camera
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute {
+                try {
+                    if (writer == null) ensureHeaderAndOpen()
+                    writer?.apply {
+                        write(line)
+                        flush()
+                    }
+                } catch (e: Exception) {
+                    Log.e("EvalLogger", "Failed to append eval log", e)
+                }
+            }
+        }
+    }
+
+    fun close() {
+        if (!ioExecutor.isShutdown) {
+            ioExecutor.execute {
+                try {
+                    writer?.flush()
+                    writer?.close()
+                    writer = null
+                } catch (_: Exception) {
+                }
+            }
+            ioExecutor.shutdown()
+        }
     }
 }

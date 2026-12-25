@@ -59,6 +59,9 @@ fun RecognitionInfoPanel(
     onEnrollSample: () -> Unit,
     galleryCount: Int,
     modifier: Modifier = Modifier,
+    fps: Double = 0.0,
+    batteryTempC: Float = 0f,
+    thermalMode: String = "COOL",
 ) {
     val statusColor by animateColorAsState(
         targetValue = when {
@@ -74,7 +77,7 @@ fun RecognitionInfoPanel(
         targetValue = when {
             matchResult?.isMatch == true -> MatchTextEmerald
             matchResult != null -> UnknownTextAmber
-            else -> Color(0xFFF0E2F0)
+            else -> Color(0xFFEBE2F0)
         },
         animationSpec = tween(220),
         label = "badgeTextColor",
@@ -345,15 +348,17 @@ fun RecognitionInfoPanel(
                         Text(
                             text = String.format(
                                 Locale.US,
-                                "top1: %s (%.3f) | top2: %s | margin: %s | T=%.3f, M=%.3f",
+                                "top1: %s (%.3f) | top2: %s | margin: %s | T=%.3f, M=%.3f | %.1f°C (%s)",
                                 matchResult.top1Name ?: "null",
                                 matchResult.top1Score,
                                 top2Str,
                                 marginStr,
                                 matchResult.thresholdT,
                                 matchResult.marginM,
+                                batteryTempC,
+                                thermalMode,
                             ),
-                            color = Color(0xFFBAE6FD),
+                            color = Color(0xFFBAFDDE),
                             fontSize = 11.5.sp,
                             fontFamily = FontFamily.Monospace,
                             lineHeight = 16.sp,
@@ -366,10 +371,23 @@ fun RecognitionInfoPanel(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             LatencyBadge(
+                                label = "fps",
+                                value = String.format(Locale.US, "%.1f", fps),
+                                modifier = Modifier.weight(1f),
+                            )
+                            LatencyBadge(
                                 label = "det",
                                 value = String.format(Locale.US, "%.1f ms", detectMs),
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             LatencyBadge(
                                 label = "emb",
                                 value = String.format(Locale.US, "%.1f ms", embedMs),
@@ -436,11 +454,14 @@ private fun RecognitionInfoPanelPreview() {
                 top2Score = 0.248f,
                 margin = 0.364f,
                 matchMs = 0.42,
-                thresholdT = 0.363f,
+                thresholdT = 0.6f,
                 marginM = 0.05f,
             ),
-            detectMs = 18.4,
-            embedMs = 24.7,
+            detectMs = 38.4,
+            embedMs = 152.7,
+            fps = 14.2,
+            batteryTempC = 37.8f,
+            thermalMode = "COOL",
             showDebug = true,
             onToggleDebug = {},
             onEnrollSample = {},

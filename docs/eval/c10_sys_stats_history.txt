@@ -1,0 +1,15 @@
+﻿
+============================================================
+C10 ENDURANCE RUN | tag=after | start=2026-12-25 14:06:08
+Package: com.example.facerecognition | Duration: 12m | Interval: 60s
+TXT: docs\eval\c10_sys_stats_after_20261225_140608.txt
+CSV: docs\eval\c10_sys_stats_after_20261225_140608.csv
+============================================================
+=== Minute 0 (14:06:09) ===
+  TOTAL PSS: N/A
+  CPU: N/A
+  Battery: level=% | temperature=C
+=== Minute 1 (14:07:09) ===
+  TOTAL PSS: N/A
+  CPU: N/A
+  Battery: level=% | temperature=C

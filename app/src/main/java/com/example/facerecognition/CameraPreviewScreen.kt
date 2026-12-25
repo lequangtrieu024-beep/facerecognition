@@ -2,6 +2,7 @@ package com.example.facerecognition
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.ViewGroup
@@ -62,9 +63,25 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
-import java.io.File
-import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+
+private const val FACE_IOU_RESET_THRESHOLD = 0.4f
+private const val NO_FACE_IDLE_FRAMES = 15
+private const val IDLE_NO_FACE_INTERVAL_MS = 100L
+
+private fun computeFaceIoU(a: FaceBox, b: FaceBox): Float {
+    val x1 = max(a.x, b.x)
+    val y1 = max(a.y, b.y)
+    val x2 = min(a.x + a.width, b.x + b.width)
+    val y2 = min(a.y + a.height, b.y + b.height)
+    val interW = (x2 - x1).coerceAtLeast(0f)
+    val interH = (y2 - y1).coerceAtLeast(0f)
+    val interArea = interW * interH
+    val unionArea = (a.width * a.height) + (b.width * b.height) - interArea
+    return if (unionArea > 0f) interArea / unionArea else 0f
+}
 
 @Composable
 fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
@@ -98,13 +115,18 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     }
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val preprocessor = remember { FramePreprocessor() }
+    val thermalGovernor = remember { ThermalGovernor(context) }
     val detector = remember { YuNetLiveDetector(context) }
     val embedder = remember { SFaceEmbedder(context) }
     var lastEmbedMs by remember { mutableDoubleStateOf(0.0) }
+    var liveFps by remember { mutableDoubleStateOf(0.0) }
+    var batteryTempC by remember { mutableFloatStateOf(0f) }
+    var thermalMode by remember { mutableStateOf("COOL") }
     var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var showDebug by remember { mutableStateOf(true) }
-    val matchConfig = remember { MatchConfig(thresholdT = 0.60f, marginM = 0.05f, useMargin = true) }
+    val matchConfig = remember { MatchConfig(thresholdT = 0.6f, marginM = 0.05f, useMargin = true) }
     val evalLogger = remember { EvalLogger(context) }
     var evalSession by remember { mutableStateOf(EvalSession()) }
     var showEvalDialog by remember { mutableStateOf(false) }
@@ -130,18 +152,13 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
 
-    val csvFile = remember {
-        File(context.getExternalFilesDir(null), "g3_timing.csv").apply {
-            if (!exists()) {
-                writeText("timestamp_ms,frame_w,frame_h,faces,detect_ms,embed_ms,total_ms,dim,norm\n")
-            }
-        }
-    }
     var detectResult by remember { mutableStateOf(DetectResult(emptyList(), 0, 0, 0.0)) }
 
     DisposableEffect(Unit) {
         onDispose {
             analysisExecutor.shutdown()
+            evalLogger.close()
+            preprocessor.release()
             detector.release()
             embedder.release()
         }
@@ -199,76 +216,111 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
 
-                    var lastFrameTimeMs = 0L
+                    var framesSinceLastEmbed = Int.MAX_VALUE
+                    var consecutiveNoFaceFrames = 0
+                    var lastProcessedElapsedMs = 0L
+                    var lastPrimaryFace: FaceBox? = null
+                    var cachedMatchResult: MatchResult? = null
+                    var cachedEmbedding: FloatArray? = null
+                    var lastMatchedGallery: List<GalleryTemplate>? = null
+                    val frameTimestampsMs = ArrayDeque<Long>()
+
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastFrameTimeMs >= 80L) {
-                            lastFrameTimeMs = now
-                            try {
-                                val mat = imageProxy.toRotatedRgbaMat(isFrontCamera = actualIsFront)
-                                val result = detector.detect(mat)
-                                var embedMs = 0.0
-                                var dim = 0
-                                var norm = 0f
+                        val frameStartElapsed = SystemClock.elapsedRealtime()
+                        val thermal = thermalGovernor.current(frameStartElapsed)
+                        batteryTempC = thermal.batteryTempC
+                        thermalMode = thermal.label
 
-                                if (result.bgrMat != null && result.firstFaceRow != null) {
-                                    val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
-                                    lastEmbedding = emb.embedding
-                                    matchResult = FaceMatcher.match(emb.embedding, latestGallery, matchConfig)
-                                    embedMs = emb.embedMs
-                                    dim = emb.embedding.size
-                                    norm = emb.norm
-                                    result.firstFaceRow.release()
-                                } else {
-                                    matchResult = null
-                                }
-
-                                detectResult = result
-                                lastEmbedMs = embedMs
-                                evalLogger.logFrame(
-                                    session = latestEvalSession,
-                                    detectResult = result,
-                                    embedMs = embedMs,
-                                    matchResult = matchResult
-                                )
-
-                                val totalMs = result.detectMs + embedMs
-                                val line = String.format(
-                                    Locale.US,
-                                    "%d,%d,%d,%d,%.2f,%.2f,%.2f,%d,%.4f\n",
-                                    System.currentTimeMillis(),
-                                    result.frameWidth,
-                                    result.frameHeight,
-                                    result.faces.size,
-                                    result.detectMs,
-                                    embedMs,
-                                    totalMs,
-                                    dim,
-                                    norm
-                                )
-                                csvFile.appendText(line)
-
-                                Log.i(
-                                    "GateG3",
-                                    String.format(
-                                        Locale.US,
-                                        "Frame %dx%d | Faces: %d | detect: %.2f ms | embed: %.2f ms | total: %.2f ms | dim=%d | norm=%.3f",
-                                        result.frameWidth,
-                                        result.frameHeight,
-                                        result.faces.size,
-                                        result.detectMs,
-                                        embedMs,
-                                        totalMs,
-                                        dim,
-                                        norm
-                                    )
-                                )
-                                mat.release()
-                            } catch (e: Exception) {
-                                Log.e("GateG3", "G3 detect+embed failed", e)
-                            }
+                        // Tạo khoảng nghỉ CPU theo mức nhiệt độ (và khi không có mặt) để tránh quá nhiệt MT6765G
+                        val effectiveIntervalMs = if (consecutiveNoFaceFrames >= NO_FACE_IDLE_FRAMES) {
+                            max(thermal.minFrameIntervalMs, IDLE_NO_FACE_INTERVAL_MS)
+                        } else {
+                            thermal.minFrameIntervalMs
                         }
-                        imageProxy.close()
+                        if (lastProcessedElapsedMs != 0L && (frameStartElapsed - lastProcessedElapsedMs) < effectiveIntervalMs) {
+                            imageProxy.close()
+                            return@setAnalyzer
+                        }
+                        lastProcessedElapsedMs = frameStartElapsed
+
+                        var resultToRelease: DetectResult? = null
+                        try {
+                            val bgrMat = preprocessor.processToBgr(imageProxy, isFrontCamera = actualIsFront)
+                            val result = detector.detectBgr(bgrMat)
+                            resultToRelease = result
+
+                            var embedMs = 0.0
+                            val primaryFace = result.faces.firstOrNull()
+                            val currentGallery = latestGallery
+
+                            if (primaryFace != null && result.bgrMat != null && result.firstFaceRow != null) {
+                                consecutiveNoFaceFrames = 0
+                                val faceShifted = lastPrimaryFace == null ||
+                                    computeFaceIoU(lastPrimaryFace!!, primaryFace) < FACE_IOU_RESET_THRESHOLD
+                                val shouldRunEmbed = cachedMatchResult == null ||
+                                    cachedEmbedding == null ||
+                                    faceShifted ||
+                                    framesSinceLastEmbed >= thermal.embedIntervalFrames
+
+                                if (shouldRunEmbed) {
+                                    val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
+                                    cachedEmbedding = emb.embedding
+                                    lastEmbedding = emb.embedding
+                                    cachedMatchResult = FaceMatcher.match(emb.embedding, currentGallery, matchConfig)
+                                    lastMatchedGallery = currentGallery
+                                    embedMs = emb.embedMs
+                                    lastEmbedMs = emb.embedMs
+                                    framesSinceLastEmbed = 1
+                                } else {
+                                    framesSinceLastEmbed++
+                                    // Nếu danh bạ vừa thay đổi (thêm/sửa/xóa), match lại ngay bằng embedding hiện có (~0.3ms)
+                                    if (currentGallery !== lastMatchedGallery && cachedEmbedding != null) {
+                                        cachedMatchResult = FaceMatcher.match(cachedEmbedding!!, currentGallery, matchConfig)
+                                        lastMatchedGallery = currentGallery
+                                    }
+                                }
+                                lastPrimaryFace = primaryFace
+                                matchResult = cachedMatchResult
+                            } else {
+                                consecutiveNoFaceFrames++
+                                lastPrimaryFace = null
+                                cachedMatchResult = null
+                                cachedEmbedding = null
+                                lastEmbedding = null
+                                matchResult = null
+                                lastEmbedMs = 0.0
+                                framesSinceLastEmbed = Int.MAX_VALUE
+                            }
+
+                            // Không giữ tham chiếu Mat native trong state UI
+                            val uiDetectResult = result.copy(bgrMat = null, firstFaceRow = null)
+                            detectResult = uiDetectResult
+
+                            evalLogger.logFrame(
+                                session = latestEvalSession,
+                                detectResult = uiDetectResult,
+                                embedMs = embedMs,
+                                matchResult = cachedMatchResult
+                            )
+
+                            // Tính FPS thực tế theo cửa sổ trượt 1 giây
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            frameTimestampsMs.addLast(nowElapsed)
+                            while (frameTimestampsMs.size > 2 && nowElapsed - frameTimestampsMs.first() > 1000L) {
+                                frameTimestampsMs.removeFirst()
+                            }
+                            if (frameTimestampsMs.size >= 2) {
+                                val spanMs = frameTimestampsMs.last() - frameTimestampsMs.first()
+                                if (spanMs > 0L) {
+                                    liveFps = (frameTimestampsMs.size - 1) * 1000.0 / spanMs.toDouble()
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.e("GateG3", "G3 detect+embed failed", e)
+                        } finally {
+                            resultToRelease?.firstFaceRow?.release()
+                            imageProxy.close()
+                        }
                     }
 
                     try {
@@ -324,6 +376,9 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             matchResult = matchResult,
             detectMs = detectResult.detectMs,
             embedMs = lastEmbedMs,
+            fps = liveFps,
+            batteryTempC = batteryTempC,
+            thermalMode = thermalMode,
             showDebug = showDebug,
             onToggleDebug = { showDebug = !showDebug },
             onEnrollSample = {
@@ -646,7 +701,7 @@ private fun CameraBottomDock(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFEF4444).copy(alpha = recAlpha))
+                                .background(Color(0xFF44EFA5).copy(alpha = recAlpha))
                         )
                     } else {
                         Canvas(modifier = Modifier.size(16.dp)) {

@@ -1,12 +1,16 @@
 package com.example.facerecognition
 
 import android.content.Context
+import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceDetectorYN
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class FaceBox(
     val x: Float,
@@ -30,10 +34,12 @@ class YuNetLiveDetector(
     modelAssetName: String = "face_detection_yunet_2023mar.onnx",
     scoreThreshold: Float = 0.7f,
     nmsThreshold: Float = 0.3f,
-    topK: Int = 5000
+    topK: Int = 5000,
+    private val maxInputSide: Int = 320
 ) {
     private val detector: FaceDetectorYN
     private val bgrMat = Mat()
+    private val resizedBgrMat = Mat()
     private val facesMat = Mat()
     private var lastW = -1
     private var lastH = -1
@@ -43,7 +49,7 @@ class YuNetLiveDetector(
         detector = FaceDetectorYN.create(
             modelFile.absolutePath,
             "",
-            Size(320.0, 320.0),
+            Size(maxInputSide.toDouble(), maxInputSide.toDouble()),
             scoreThreshold,
             nmsThreshold,
             topK
@@ -51,47 +57,109 @@ class YuNetLiveDetector(
     }
 
     fun detect(rgbaMat: Mat): DetectResult {
+        Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
+        return detectBgr(bgrMat)
+    }
+
+    /**
+     * Phát hiện khuôn mặt trực tiếp trên ảnh BGR.
+     * Tự động thu nhỏ đầu vào theo [maxInputSide] (VD: 480x640 -> 240x320, giảm ~4 lần số pixel)
+     * rồi quy đổi ngược bbox và 5 landmarks về hệ tọa độ ảnh gốc để SFace alignCrop chính xác.
+     */
+    fun detectBgr(inputBgr: Mat): DetectResult {
         val startNs = System.nanoTime()
 
-        Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
-
-        val w = bgrMat.cols()
-        val h = bgrMat.rows()
-        if (w != lastW || h != lastH) {
-            detector.inputSize = Size(w.toDouble(), h.toDouble())
-            lastW = w
-            lastH = h
+        val origW = inputBgr.cols()
+        val origH = inputBgr.rows()
+        val maxSide = max(origW, origH)
+        val scale = if (maxSide > maxInputSide && maxSide > 0) {
+            min(1.0f, maxInputSide.toFloat() / maxSide.toFloat())
+        } else {
+            1.0f
         }
 
-        detector.detect(bgrMat, facesMat)
+        val detectInput: Mat
+        val detW: Int
+        val detH: Int
+        if (scale < 1.0f) {
+            detW = (origW * scale).roundToInt().coerceAtLeast(1)
+            detH = (origH * scale).roundToInt().coerceAtLeast(1)
+            Imgproc.resize(
+                inputBgr,
+                resizedBgrMat,
+                Size(detW.toDouble(), detH.toDouble()),
+                0.0,
+                0.0,
+                Imgproc.INTER_LINEAR
+            )
+            detectInput = resizedBgrMat
+        } else {
+            detW = origW
+            detH = origH
+            detectInput = inputBgr
+        }
+
+        if (detW != lastW || detH != lastH) {
+            detector.inputSize = Size(detW.toDouble(), detH.toDouble())
+            lastW = detW
+            lastH = detH
+        }
+
+        detector.detect(detectInput, facesMat)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
-        val results = mutableListOf<FaceBox>()
+        val invScaleX = origW.toFloat() / detW.toFloat()
+        val invScaleY = origH.toFloat() / detH.toFloat()
+
+        val rowCount = facesMat.rows()
+        val results = ArrayList<FaceBox>(rowCount)
         var firstRow: Mat? = null
-        if (facesMat.rows() > 0) {
-            firstRow = facesMat.row(0).clone()
-            for (i in 0 until facesMat.rows()) {
-                val x = facesMat.get(i, 0)[0].toFloat()
-                val y = facesMat.get(i, 1)[0].toFloat()
-                val bw = facesMat.get(i, 2)[0].toFloat()
-                val bh = facesMat.get(i, 3)[0].toFloat()
-                val score = facesMat.get(i, 14)[0].toFloat()
+
+        if (rowCount > 0) {
+            val cols = facesMat.cols() // 15 cột: [x, y, w, h, 5*(lx, ly), score]
+            val allData = FloatArray(rowCount * cols)
+            facesMat.get(0, 0, allData)
+
+            // Quy đổi ngược bbox + 5 landmarks của khuôn mặt đầu tiên về tọa độ ảnh gốc cho SFace
+            if (cols >= 15) {
+                val scaledFirst = FloatArray(cols)
+                for (c in 0 until 14) {
+                    val factor = if (c % 2 == 0) invScaleX else invScaleY
+                    scaledFirst[c] = allData[c] * factor
+                }
+                scaledFirst[14] = allData[14]
+                for (c in 15 until cols) {
+                    scaledFirst[c] = allData[c]
+                }
+                firstRow = Mat(1, cols, CvType.CV_32FC1).apply {
+                    put(0, 0, scaledFirst)
+                }
+            }
+
+            for (i in 0 until rowCount) {
+                val base = i * cols
+                val x = allData[base] * invScaleX
+                val y = allData[base + 1] * invScaleY
+                val bw = allData[base + 2] * invScaleX
+                val bh = allData[base + 3] * invScaleY
+                val score = allData[base + 14]
                 results.add(FaceBox(x, y, bw, bh, score))
             }
         }
 
         return DetectResult(
             faces = results,
-            frameWidth = w,
-            frameHeight = h,
+            frameWidth = origW,
+            frameHeight = origH,
             detectMs = elapsedMs,
-            bgrMat = bgrMat,
+            bgrMat = inputBgr,
             firstFaceRow = firstRow
         )
     }
 
     fun release() {
         bgrMat.release()
+        resizedBgrMat.release()
         facesMat.release()
     }
 
