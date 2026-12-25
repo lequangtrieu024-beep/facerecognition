@@ -1,33 +1,196 @@
-# Ứng dụng Android Nhận diện Khuôn mặt qua Camera
+# Ứng dụng Android Nhận diện Khuôn mặt On-Device (OpenCV + YuNet + SFace)
 
-Ứng dụng Android (Kotlin + CameraX) phát hiện và nhận diện khuôn mặt trực tiếp trên thiết bị (on-device) bằng OpenCV 4.14.0, YuNet và SFace.
+Ứng dụng Android viết bằng **Kotlin + Jetpack Compose + CameraX + Room** thực hiện phát hiện khuôn mặt, trích xuất đặc trưng và nhận diện 1:N **100% trực tiếp trên thiết bị (on-device)** bằng **OpenCV Android SDK 4.14.0**, **YuNet** và **SFace** — không gửi ảnh hay vector khuôn mặt lên máy chủ.
 
-## 1. Mục tiêu MVP
-- Camera preview thời gian thực trên emulator (webcam laptop) và điện thoại Android thật.
-- Phát hiện khuôn mặt + bounding box bằng YuNet.
-- Đăng ký 3–5 khuôn mặt, lưu embedding vào Room DB; nhận diện 1:N và trả `Unknown` cho người lạ.
-- Hồ sơ license đầy đủ và báo cáo đánh giá thực nghiệm trên thiết bị thật.
+---
 
-## 2. Môi trường yêu cầu
-- Android Studio (mới nhất)
-- JDK 17
-- Android SDK (Minimum SDK: API 24/26, AVD: API 33/34 x86_64)
-- OpenCV Android SDK 4.14.0
-- Model: `face_detection_yunet_2023mar.onnx` (MIT) & `face_recognition_sface_2021dec.onnx` (Apache-2.0)
+## 1. Tính năng chính & Kiến trúc On-Device
 
-## 3. Cấu hình webcam cho AVD (Emulator)
-1. Trong Device Manager, tạo AVD (Pixel 7, API 33/34 x86_64).
-2. Vào **Additional settings** → mục **Camera** → đặt **Back** (và **Front**) thành **Webcam0**.
-3. Nếu màn hình đen, tắt các app đang dùng webcam trên Windows rồi mở AVD bằng CLI:
-   ```bash
-   emulator -list-avds
-   emulator -avd <ten_avd> -camera-back webcam0
+- **Camera thời gian thực:** CameraX `1.4.1` (`PreviewView` + `ImageAnalysis` `480×640`, `STRATEGY_KEEP_ONLY_LATEST`, hỗ trợ xoay/lật gương camera trước và sau).
+- **Phát hiện khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN`, tự động co kích thước đầu vào (`maxInputSide = 320`) để giảm độ trễ và quy đổi ngược tọa độ bounding box + 5 landmarks về ảnh gốc.
+- **Trích xuất embedding (`SFace`):** `face_recognition_sface_2021dec.onnx` qua OpenCV `FaceRecognizerSF` (`alignCrop` bằng 5 landmarks → `feature` 128 chiều → chuẩn hóa L2).
+- **Quản lý danh bạ ngoại tuyến (`Room DB`):** Đăng ký người dùng bằng 3–5 mẫu khuôn mặt (tính trung bình vector và chuẩn hóa L2 lại), xem danh sách và xóa người dùng ngay trong app.
+- **Nhận diện 1:N & Hiển thị chuẩn nghĩa (`[TC4]`):** So khớp bằng **Cosine Similarity**, trả tên người khớp hoặc `"Unknown"`, hiển thị `"Tương đồng (cosine)"` (**không** hiển thị `%` / xác suất).
+- **Tối ưu hiệu năng & điều tiết nhiệt (`ThermalGovernor`):** Giãn nhịp SFace theo IoU khuôn mặt, tự điều chỉnh số luồng OpenCV (`4 → 3 → 2`) và khoảng nghỉ khung hình khi nhiệt độ pin tăng, ghi log đánh giá bất đồng bộ.
+- **Chế độ Đánh giá (Eval CSV) & Màn hình License:** Tích hợp sẵn dialog ghi log thực nghiệm CSV (`EvalLogger.kt`) và dialog thông báo bản quyền bên thứ ba (`LicenseDialog.kt`).
 
+### Luồng xử lý (Pipeline)
 
+```text
+CameraX ImageAnalysis (YUV_420_888, 480x640)
+   └─► FramePreprocessor (YUV → BGR trực tiếp, xoay + lật gương, tái sử dụng Mat)
+        └─► YuNetLiveDetector (resize max 320px → FaceDetectorYN → bbox + 5 landmarks)
+             └─► SFaceEmbedder (alignCrop trên ảnh gốc → 128-dim vector → L2 normalize)
+                  └─► FaceMatcher (Cosine Similarity 1:N với Room DB, T = 0.60, M = 0.05)
+                       ├─► FaceOverlay + RecognitionOverlayPanel (HUD + Debug panel)
+                       └─► EvalLogger (ghi CSV bất đồng bộ khi bật REC)
+```
 
-## Cách tính điểm & Quy tắc hiển thị (Similarity ≠ Xác suất)
+---
 
-- Ứng dụng chuẩn hóa L2 vector embedding 128 chiều từ SFace (`e = v / ||v||_2`) và so khớp bằng **Cosine Similarity**: `s = q · t_i` (giá trị trong `[-1, 1]`).
-- Quyết định **Khớp** khi `top1 >= T` và `margin = top1 - top2 >= M` (chỉ áp dụng `margin` khi danh bạ có ≥ 2 người); ngược lại trả về `"Unknown"`.
-- **Quan trọng:** Giá trị `cosine similarity` **không phải xác suất nhận diện đúng**, không nhân 100 và không hiển thị `%` khi chưa calibration (Platt scaling / logistic).
-- Ngưỡng mặc định `T = 0.363` chỉ là điểm khởi đầu tham khảo từ OpenCV `FaceRecognizerSF`, sẽ được hiệu chỉnh lại bằng dữ liệu thực tế ở Ngày 10–11.
+## 2. Yêu cầu môi trường
+
+| Thành phần | Phiên bản / Yêu cầu |
+| :--- | :--- |
+| **Android Studio** | Phiên bản mới nhất hỗ trợ AGP `9.5.3` / Kotlin `2.2.10` |
+| **JDK** | JDK 17+ (project biên dịch với `JavaVersion.VERSION_11`) |
+| **Android SDK** | `minSdk = 24`, `compileSdk = 37`, `targetSdk = 37` |
+| **OpenCV Android SDK** | `4.14.0` (đã tích hợp sẵn thành module `:opencv`) |
+| **CameraX / Room** | CameraX `1.4.1`, Room `2.7.0`, Compose BOM `2026.02.01` |
+| **Python (tùy chọn phân tích)** | Python `3.10+` (`matplotlib`, `numpy`, `python-pptx`) để chạy lại script đánh giá trong `scripts/` |
+
+### Kiểm tra mô hình ONNX & SHA-256
+
+Hai file mô hình nằm tại `app/src/main/assets/`:
+
+| File | Kích thước | SHA-256 chuẩn | License |
+| :--- | :---: | :--- | :---: |
+| `face_detection_yunet_2023mar.onnx` | `232,589` bytes | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | MIT |
+| `face_recognition_sface_2021dec.onnx` | `38,696,353` bytes | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+
+Kiểm tra nhanh trên Windows PowerShell:
+
+```powershell
+Get-FileHash app/src/main/assets/face_detection_yunet_2023mar.onnx, app/src/main/assets/face_recognition_sface_2021dec.onnx -Algorithm SHA256
+```
+
+---
+
+## 3. Cấu hình Webcam cho Android Emulator (AVD)
+
+1. Mở **Device Manager** trong Android Studio → tạo AVD (khuyến nghị **Pixel 7, API 33/34, `x86_64`**).
+2. Nhấn biểu tượng chỉnh sửa AVD → **Show Advanced Settings** → mục **Camera**:
+   - Đặt **Back** = `Webcam0` (giữ **Front** = `Emulated` hoặc `VirtualScene` — **không** đặt cả Front và Back cùng `Webcam0` cùng lúc trên Pixel 7 AVD vì dễ gây xung đột chiếm webcam và lỗi `No available camera`; ứng dụng đã có cơ chế fallback tự chọn camera khả dụng).
+3. Lưu lại và khởi động AVD.
+4. **Khắc phục lỗi màn hình camera đen trên Windows:**
+   - Đóng tất cả ứng dụng đang chiếm webcam (Camera Windows, Zoom, Teams, trình duyệt...).
+   - Chạy AVD từ dòng lệnh để chỉ định trực tiếp camera:
+     ```powershell
+     emulator -list-avds
+     emulator -avd <ten_avd> -camera-front webcam0 -camera-back webcam0
+     ```
+
+---
+
+## 4. Cách Build, Chạy & Kiểm thử
+
+### 4.1. Chạy từ Android Studio
+1. Mở thư mục dự án `facerecognition` trong Android Studio và chờ **Gradle Sync** hoàn tất.
+2. Chọn thiết bị đích (Emulator `emulator-5554` hoặc điện thoại Android thật đã bật **USB Debugging**).
+3. Nhấn **Run (`Shift+F10`)** và cấp quyền `CAMERA` khi ứng dụng yêu cầu.
+
+### 4.2. Build APK & chạy Unit Test bằng dòng lệnh
+
+```powershell
+# Chạy unit test (FaceMatcher cosine similarity, ngưỡng T/M, chuẩn hóa L2)
+.\gradlew.bat :app:testDebugUnitTest
+
+# Build APK Debug
+.\gradlew.bat :app:assembleDebug
+
+# Build APK Release (ký tạm bằng debug keystore để cài test hiệu năng trên máy thật)
+.\gradlew.bat :app:assembleRelease
+```
+
+Đường dẫn file APK sau khi build:
+- **Debug:** `app/build/outputs/apk/debug/app-debug.apk`
+- **Release:** `app/build/outputs/apk/release/app-release.apk`
+
+Cài đặt trực tiếp lên thiết bị qua ADB:
+
+```powershell
+adb devices
+adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk
+# Hoặc bản release để đo hiệu năng thực tế:
+adb -s <serial> install -r app/build/outputs/apk/release/app-release.apk
+```
+
+---
+
+## 5. Cách tính điểm & Quy tắc hiển thị (`Similarity ≠ Xác suất`)
+
+1. **Trích xuất & chuẩn hóa L2:** Mỗi khuôn mặt sau `alignCrop` qua SFace tạo ra vector 128 chiều $v \in \mathbb{R}^{128}$ và được chuẩn hóa L2:
+   $$e = \frac{v}{\|v\|_2}$$
+2. **Cosine Similarity:** So khớp vector truy vấn $q$ với từng mẫu đại diện $t_i$ trong Room DB (`FaceMatcher.kt`):
+   $$s_i = q \cdot t_i \in [-1, 1]$$
+   - Gần `1.0`: hai khuôn mặt có đặc trưng rất giống nhau.
+   - Gần `0.0` hoặc âm: khác người / không tương đồng.
+3. **Quy tắc quyết định (`CameraPreviewScreen.kt`):**
+   - Sắp xếp điểm giảm dần lấy `top1` và `top2` (nếu danh bạ có $\ge 2$ người).
+   - Tính khoảng cách an toàn: $\text{margin} = \text{top1} - \text{top2}$.
+   - **Khớp** khi và chỉ khi:
+     $$\text{top1} \ge T \quad \text{VÀ} \quad (\text{nếu } |\text{gallery}| \ge 2:\ \text{margin} \ge M)$$
+   - Ngược lại trả về **`"Unknown"`**.
+4. **Ngưỡng chính thức sau hiệu chỉnh (Ngày 11):**
+   - **`T = 0.60`**, **`M = 0.05`** (thay cho ngưỡng khởi đầu tham khảo `0.363` của OpenCV `FaceRecognizerSF` vì `0.363` gây `FAR_e2e = 21.4%` trên dữ liệu thực tế).
+5. **Quy tắc hiển thị trên UI (`[TC4]`):**
+   - **Cosine similarity KHÔNG phải xác suất nhận diện đúng.** Ứng dụng **không** nhân 100, **không** hiển thị ký hiệu `%`, và **không** gọi là `"xác suất"` hay `"độ chính xác"` khi chưa thực hiện hiệu chuẩn xác suất (Platt scaling / logistic calibration).
+   - Giao diện chỉ hiển thị tên người khớp hoặc `"Unknown"` kèm nhãn:
+     `Tương đồng (cosine): x.xxx (ngưỡng 0.600)`.
+   - Chế độ **Debug HUD** hiển thị chi tiết `top1 / top2 / margin / FPS / detect_ms / embed_ms / match_ms / nhiệt độ` và có nút bật/tắt 1 chạm.
+
+---
+
+## 6. Cách bật Chế độ Đánh giá (Eval CSV) & Tái lập Báo cáo
+
+### 6.1. Ghi log CSV ngay trong ứng dụng
+1. Trên thanh điều khiển phía dưới màn hình camera, nhấn nút **`Eval CSV`**.
+2. Nhập metadata cho phiên đo:
+   - `clip_id`: mã đoạn đo (ví dụ `C1_S01_01`, `C4_S01_far`, `C7_empty_01`...)
+   - `subject_gt`: nhãn thực tế (tên người đã đăng ký, `unknown` cho người lạ, hoặc `none` cho C7)
+   - `condition`: mã điều kiện (`C1`–`C10`)
+3. Nhấn **Bắt đầu ghi** — nút dock sẽ đổi sang trạng thái **`REC: <condition>`**.
+4. Khi đo xong, nhấn lại nút `REC` → **Dừng ghi**.
+
+Mỗi khung hình được ghi bất đồng bộ vào:
+`/sdcard/Android/data/com.example.facerecognition/files/eval_log.csv`
+gồm 15 cột:
+`timestamp_ms,clip_id,subject_gt,condition,face_detected,bbox,detect_ms,embed_ms,match_ms,top1_id,top1_s,top2_s,margin,decision,threshold_T`.
+
+### 6.2. Kéo file CSV và chạy script phân tích
+
+```powershell
+# Kéo log CSV từ thiết bị về thư mục docs/eval/
+adb -s <serial> pull /sdcard/Android/data/com.example.facerecognition/files/eval_log.csv docs/eval/eval_log_latest.csv
+
+# Chạy phân tích tổng hợp C1-C10 và xuất biểu đồ
+python scripts/eval_day13_report.py
+
+# Quét ROC / DET và phân bố similarity
+python scripts/eval_day11_roc.py
+
+# Đo tải CPU, RAM PSS, nhiệt độ và pin theo phút cho bài test chạy bền C10
+powershell -ExecutionPolicy Bypass -File scripts/c10_monitor.ps1 -DeviceSerial <serial> -DurationMinutes 12
+```
+
+---
+
+## 7. Tóm tắt Kết quả Thực nghiệm & Hạn chế
+
+Kết quả đo trên **OPPO CPH2325** (`MediaTek MT6765G`, Android 13, RAM `3.7 GB`, bản `release`) và tập log `docs/eval/eval_log_day10.csv` (`n = 1.056` frame):
+
+| Hạng mục | Kết quả thực đo | Ghi chú |
+| :--- | :--- | :--- |
+| **Gate G1 / G2 / G3 (On-device)** | **PASS** trên Emulator & OPPO CPH2325 | Chi tiết tại [docs/smoke-test.md](docs/smoke-test.md) |
+| **Ngưỡng chọn (`T = 0.60, M = 0.05`)** | `TAR_det = 86.3%` · `TAR_e2e = 84.4%` · `TRR_e2e = 95.2%` · `FAR_e2e = 4.8%` | EER ≈ `10.4%` tại `T = 0.57`; `MisID = 0.0%` |
+| **Nền không có mặt (C7)** | `FP = 0.0%` (`0/64` frame) | Không phát sinh bounding box giả |
+| **Hiệu năng Trước → Sau tối ưu** | **`2.78 → 5.89 FPS`** (`+112%`), `total_ms` p50 **`324.0 → 67.4 ms`** | Tải CPU giảm ~50% (`452–531% → 256–270%`) |
+| **Chạy bền C10 (12 phút)** | Ổn định `12/12` phút, không crash/OOM | RAM PSS `235.7–284.8 MB`, nhiệt `43.9–44.4°C`, pin `-1%` |
+
+> **Hạn chế chính (báo cáo trung thực):**
+> - Cỡ mẫu đánh giá nhỏ (thiết lập solo, 2 ID trong DB, một số mẫu impostor dùng ảnh qua màn hình phụ) và chưa tách tập calibration/test độc lập.
+> - Chưa có log CSV cỡ lớn tách riêng cho `C2` (thiếu sáng) và `C3` (góc nghiêng sâu).
+> - Không có chống giả mạo (**liveness / anti-spoofing**).
+> - FPS thực tế (`5.89 FPS`) thấp hơn giả thuyết ban đầu (`≥ 10 FPS`) do giới hạn CPU thuần `MT6765G` (Cortex-A53) chạy ONNX FP32.
+
+---
+
+## 8. Tài liệu & Hồ sơ Bàn giao
+
+- **Báo cáo đánh giá cuối (`C1–C10`):** [docs/evaluation-report.md](docs/evaluation-report.md)
+- **Bằng chứng Smoke Test (`G1–G3`):** [docs/smoke-test.md](docs/smoke-test.md)
+- **Báo cáo License & SHA-256:** [LICENSE_REPORT.md](LICENSE_REPORT.md)
+- **Thông báo bản quyền bên thứ ba:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) và [docs/licenses/THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)
+- **Thư mục bằng chứng bản quyền gốc:** `docs/licenses/` (`opencv-4.14.0/`, `yunet/`, `sface/`)
+- **Slide thuyết trình:** [docs/FaceRecognition_Presentation.pptx](docs/FaceRecognition_Presentation.pptx)
+- **Kịch bản quay video demo:** [docs/demo-guide.md](docs/demo-guide.md)
