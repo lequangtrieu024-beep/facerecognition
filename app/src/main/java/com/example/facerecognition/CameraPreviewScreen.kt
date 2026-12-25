@@ -104,7 +104,7 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var showDebug by remember { mutableStateOf(true) }
-    val matchConfig = remember { MatchConfig(thresholdT = 0.363f, marginM = 0.05f, useMargin = true) }
+    val matchConfig = remember { MatchConfig(thresholdT = 0.60f, marginM = 0.05f, useMargin = true) }
     val evalLogger = remember { EvalLogger(context) }
     var evalSession by remember { mutableStateOf(EvalSession()) }
     var showEvalDialog by remember { mutableStateOf(false) }

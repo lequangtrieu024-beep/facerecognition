@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.example.facerecognition.ui.theme.FacerecognitionTheme
 import java.util.Locale
 
-private val HudSurface = Color(0xFF090F1A).copy(alpha = 0.86f)
+private val HudSurface = Color(0xFF367CF4).copy(alpha = 0.86f)
 private val HudBorder = Color.White.copy(alpha = 0.14f)
 private val MatchEmerald = Color(0xFF10B981)
 private val MatchTextEmerald = Color(0xBF6EE78C)
