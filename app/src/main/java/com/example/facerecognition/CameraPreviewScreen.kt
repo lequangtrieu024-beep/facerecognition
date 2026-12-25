@@ -151,6 +151,7 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     var pendingSamples by remember { mutableStateOf(listOf<FloatArray>()) }
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
 
     var detectResult by remember { mutableStateOf(DetectResult(emptyList(), 0, 0, 0.0)) }
 
@@ -401,8 +402,13 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             evalSession = evalSession,
             onOpenList = { showListDialog = true },
             onOpenEval = { showEvalDialog = true },
+            onOpenLicense = { showLicenseDialog = true },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
+
+        if (showLicenseDialog) {
+            LicenseDialog(onDismiss = { showLicenseDialog = false })
+        }
 
         if (showEvalDialog) {
             EvalControlDialog(
@@ -594,6 +600,7 @@ private fun CameraBottomDock(
     evalSession: EvalSession,
     onOpenList: () -> Unit,
     onOpenEval: () -> Unit,
+    onOpenLicense: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val recTransition = rememberInfiniteTransition(label = "recPulse")
@@ -618,7 +625,7 @@ private fun CameraBottomDock(
     ) {
         Row(
             modifier = Modifier.padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -629,9 +636,9 @@ private fun CameraBottomDock(
                     .clickable(onClick = onOpenList)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Canvas(modifier = Modifier.size(16.dp)) {
                         val w = size.width
@@ -692,9 +699,9 @@ private fun CameraBottomDock(
                     .clickable(onClick = onOpenEval)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (evalSession.isRecording) {
                         Box(
@@ -726,7 +733,55 @@ private fun CameraBottomDock(
                     Text(
                         text = if (evalSession.isRecording) "REC: ${evalSession.condition}" else "Eval CSV",
                         color = if (evalSession.isRecording) Color(0xFFFCA5A5) else Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.White.copy(alpha = 0.10f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenLicense)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(15.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                        val c = Color(0xFFCBD5E1)
+                        drawRoundRect(
+                            color = c,
+                            topLeft = Offset(w * 0.16f, h * 0.10f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.80f),
+                            cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                            style = stroke
+                        )
+                        drawLine(
+                            color = c,
+                            start = Offset(w * 0.32f, h * 0.38f),
+                            end = Offset(w * 0.68f, h * 0.38f),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = c,
+                            start = Offset(w * 0.32f, h * 0.60f),
+                            end = Offset(w * 0.62f, h * 0.60f),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    Text(
+                        text = "License",
+                        color = Color.White,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
