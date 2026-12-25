@@ -1,0 +1,5 @@
+=== DEVICE INFO ===
+Model: CPH2325
+SoC: MT6765G
+Android: 13
+RAM: Mem:             3.7G        3.5G        121M        8.4M        1.7M
