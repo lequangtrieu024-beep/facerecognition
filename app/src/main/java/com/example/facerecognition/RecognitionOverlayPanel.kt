@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.example.facerecognition.ui.theme.FacerecognitionTheme
 import java.util.Locale
 
-private val HudSurface = Color(0xFF367CF4).copy(alpha = 0.86f)
+private val HudSurface = Color(0xFF433FB5).copy(alpha = 0.86f)
 private val HudBorder = Color.White.copy(alpha = 0.14f)
 private val MatchEmerald = Color(0xFF10B981)
 private val MatchTextEmerald = Color(0xBF6EE78C)
@@ -48,6 +48,15 @@ private val UnknownTextAmber = Color(0xFFFDE68A)
 private val IdleSlate = Color(0xFF3F51B5)
 private val AccentCyan = Color(0x9F22FFCB)
 private val PrimaryBlue = Color(0xFF21F375)
+
+val ENROLL_POSE_STEPS = listOf(
+    "Nhìn thẳng",
+    "Quay trái",
+    "Quay phải",
+    "Ngẩng lên",
+    "Cúi xuống",
+)
+private val EnrollPoseShortLabels = listOf("Thẳng", "Trái", "Phải", "Trên", "Dưới")
 
 @Composable
 fun RecognitionInfoPanel(
@@ -59,6 +68,7 @@ fun RecognitionInfoPanel(
     onEnrollSample: () -> Unit,
     galleryCount: Int,
     modifier: Modifier = Modifier,
+    onResetSamples: () -> Unit = {},
     fps: Double = 0.0,
     batteryTempC: Float = 0f,
     thermalMode: String = "COOL",
@@ -253,75 +263,162 @@ fun RecognitionInfoPanel(
                 }
             }
 
-            // Thanh lấy mẫu đăng ký khuôn mặt
+            // Thanh lấy mẫu đăng ký khuôn mặt (5 góc: Thẳng, Trái, Phải, Trên, Dưới)
             Spacer(modifier = Modifier.height(10.dp))
+            val targetSamples = ENROLL_POSE_STEPS.size
+            val currentPosePrompt = if (galleryCount < targetSamples) {
+                "Mẫu ${galleryCount + 1}/$targetSamples: ${ENROLL_POSE_STEPS[galleryCount]}"
+            } else {
+                "Đã đủ $targetSamples/$targetSamples mẫu đăng ký"
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color.White.copy(alpha = 0.07f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Thu thập mẫu đăng ký",
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Canvas(
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .height(6.dp),
+                            Text(
+                                text = currentPosePrompt,
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val gap = 5.dp.toPx()
-                                val radius = size.height / 2f
-                                var curX = 0f
-                                repeat(3) { index ->
-                                    val filled = index < galleryCount
-                                    val segWidth = if (filled) 18.dp.toPx() else 10.dp.toPx()
-                                    drawRoundRect(
-                                        color = if (filled) AccentCyan else Color.White.copy(alpha = 0.24f),
-                                        topLeft = Offset(curX, 0f),
-                                        size = Size(segWidth, size.height),
-                                        cornerRadius = CornerRadius(radius, radius),
+                                Canvas(
+                                    modifier = Modifier
+                                        .width(86.dp)
+                                        .height(6.dp),
+                                ) {
+                                    val gap = 4.dp.toPx()
+                                    val radius = size.height / 2f
+                                    var curX = 0f
+                                    repeat(targetSamples) { index ->
+                                        val filled = index < galleryCount
+                                        val segWidth = if (filled) 15.dp.toPx() else 11.dp.toPx()
+                                        drawRoundRect(
+                                            color = if (filled) AccentCyan else Color.White.copy(alpha = 0.24f),
+                                            topLeft = Offset(curX, 0f),
+                                            size = Size(segWidth, size.height),
+                                            cornerRadius = CornerRadius(radius, radius),
+                                        )
+                                        curX += segWidth + gap
+                                    }
+                                }
+                                Text(
+                                    text = "$galleryCount/$targetSamples",
+                                    color = Color(0xFFCBE1CB),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (galleryCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color(0xFFEF4444).copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onResetSamples),
+                                ) {
+                                    Text(
+                                        text = "Hủy",
+                                        color = Color(0xFFFEE2E2),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                     )
-                                    curX += segWidth + gap
                                 }
                             }
-                            Text(
-                                text = "$galleryCount/3",
-                                color = Color(0xFFCBE1CB),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = PrimaryBlue,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(onClick = onEnrollSample),
+                            ) {
+                                Text(
+                                    text = "Lưu mẫu ($galleryCount/$targetSamples)",
+                                    color = Color.Black,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = PrimaryBlue,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onEnrollSample),
+                    // 5 thẻ góc mặt: Thẳng · Trái · Phải · Trên · Dưới
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = "Lưu mẫu ($galleryCount)",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
+                        EnrollPoseShortLabels.forEachIndexed { index, label ->
+                            val isDone = index < galleryCount
+                            val isCurrent = index == galleryCount
+                            val chipBg = when {
+                                isDone -> MatchEmerald.copy(alpha = 0.28f)
+                                isCurrent -> Color.Black.copy(alpha = 0.22f)
+                                else -> Color.Black.copy(alpha = 0.06f)
+                            }
+                            val chipBorder = when {
+                                isDone -> AccentCyan.copy(alpha = 0.65f)
+                                isCurrent -> Color.White.copy(alpha = 0.85f)
+                                else -> Color.White.copy(alpha = 0.12f)
+                            }
+                            val chipText = when {
+                                isDone -> Color(0xFFA7F3D0)
+                                isCurrent -> Color.White
+                                else -> Color(0xFFCBD5E1).copy(alpha = 0.72f)
+                            }
+
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                color = chipBg,
+                                border = BorderStroke(1.dp, chipBorder),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (isDone) "✓ $label" else label,
+                                        color = chipText,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isCurrent || isDone) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -336,7 +433,7 @@ fun RecognitionInfoPanel(
                     Column {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 10.dp),
-                            color = Color.White.copy(alpha = 0.12f),
+                            color = Color.Black.copy(alpha = 0.12f),
                         )
                         val top2Str = matchResult.top2Score?.let {
                             String.format(Locale.US, "%.3f", it)

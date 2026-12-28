@@ -137,11 +137,14 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
     val scope = rememberCoroutineScope()
     val persons by personDao.getAllFlow().collectAsState(initial = emptyList())
     val gallery = remember(persons) {
-        persons.map { p ->
+        persons.mapNotNull { p ->
+            val templates = EmbeddingConverter.toTemplates(p.embedding)
+            if (templates.isEmpty()) return@mapNotNull null
             GalleryTemplate(
                 id = p.id,
                 name = p.name,
-                embedding = EmbeddingConverter.toFloatArray(p.embedding)
+                embedding = templates.first(),
+                templates = templates
             )
         }
     }
@@ -384,13 +387,16 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
             onToggleDebug = { showDebug = !showDebug },
             onEnrollSample = {
                 val emb = lastEmbedding
-                if (emb != null) {
+                if (emb != null && pendingSamples.size < ENROLL_POSE_STEPS.size) {
                     val updated = pendingSamples + emb
                     pendingSamples = updated
-                    if (updated.size >= 3) {
+                    if (updated.size >= ENROLL_POSE_STEPS.size) {
                         showEnrollDialog = true
                     }
                 }
+            },
+            onResetSamples = {
+                pendingSamples = emptyList()
             },
             galleryCount = pendingSamples.size,
             modifier = Modifier.align(Alignment.TopCenter)
@@ -430,13 +436,13 @@ fun CameraPreviewScreen(useFrontCamera: Boolean = true) {
                     pendingSamples = emptyList()
                 },
                 onConfirm = { name ->
-                    val template = EmbeddingConverter.averageAndNormalize(pendingSamples)
+                    val packedTemplates = EmbeddingConverter.toByteArrayList(pendingSamples)
                     val count = pendingSamples.size
                     scope.launch {
                         personDao.insert(
                             PersonEntity(
                                 name = name,
-                                embedding = EmbeddingConverter.toByteArray(template),
+                                embedding = packedTemplates,
                                 sampleCount = count
                             )
                         )

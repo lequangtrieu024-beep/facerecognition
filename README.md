@@ -9,8 +9,8 @@
 - **Camera thời gian thực:** CameraX `1.4.1` (`PreviewView` + `ImageAnalysis` `480×640`, `STRATEGY_KEEP_ONLY_LATEST`, hỗ trợ xoay/lật gương camera trước và sau).
 - **Phát hiện khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN`, tự động co kích thước đầu vào (`maxInputSide = 320`) để giảm độ trễ và quy đổi ngược tọa độ bounding box + 5 landmarks về ảnh gốc.
 - **Trích xuất embedding (`SFace`):** `face_recognition_sface_2021dec.onnx` qua OpenCV `FaceRecognizerSF` (`alignCrop` bằng 5 landmarks → `feature` 128 chiều → chuẩn hóa L2).
-- **Quản lý danh bạ ngoại tuyến (`Room DB`):** Đăng ký người dùng bằng 3–5 mẫu khuôn mặt (tính trung bình vector và chuẩn hóa L2 lại), xem danh sách và xóa người dùng ngay trong app.
-- **Nhận diện 1:N & Hiển thị chuẩn nghĩa (`[TC4]`):** So khớp bằng **Cosine Similarity**, trả tên người khớp hoặc `"Unknown"`, hiển thị `"Tương đồng (cosine)"` (**không** hiển thị `%` / xác suất).
+- **Quản lý danh bạ ngoại tuyến (`Room DB`):** Đăng ký người dùng theo **5 góc mặt có hướng dẫn (`Nhìn thẳng · Quay trái · Quay phải · Ngẩng lên · Cúi xuống`)**, lưu đầy đủ 5 vector L2 riêng biệt vào Room DB (tương thích ngược với bản ghi 1 vector cũ); xem danh sách, đổi tên và xóa người dùng ngay trong app.
+- **Nhận diện 1:N & Hiển thị chuẩn nghĩa (`[TC4]`):** So khớp đa mẫu bằng **Cosine Similarity** (lấy điểm `max` trên các mẫu góc mặt của từng người), trả tên người khớp hoặc `"Unknown"`, hiển thị `"Tương đồng (cosine)"` (**không** hiển thị `%` / xác suất) cùng FPS trực tiếp trên HUD.
 - **Tối ưu hiệu năng & điều tiết nhiệt (`ThermalGovernor`):** Giãn nhịp SFace theo IoU khuôn mặt, tự điều chỉnh số luồng OpenCV (`4 → 3 → 2`) và khoảng nghỉ khung hình khi nhiệt độ pin tăng, ghi log đánh giá bất đồng bộ.
 - **Chế độ Đánh giá (Eval CSV) & Màn hình License:** Tích hợp sẵn dialog ghi log thực nghiệm CSV (`EvalLogger.kt`) và dialog thông báo bản quyền bên thứ ba (`LicenseDialog.kt`).
 
@@ -111,9 +111,9 @@ adb -s <serial> install -r app/build/outputs/apk/release/app-release.apk
 
 1. **Trích xuất & chuẩn hóa L2:** Mỗi khuôn mặt sau `alignCrop` qua SFace tạo ra vector 128 chiều $v \in \mathbb{R}^{128}$ và được chuẩn hóa L2:
    $$e = \frac{v}{\|v\|_2}$$
-2. **Cosine Similarity:** So khớp vector truy vấn $q$ với từng mẫu đại diện $t_i$ trong Room DB (`FaceMatcher.kt`):
-   $$s_i = q \cdot t_i \in [-1, 1]$$
-   - Gần `1.0`: hai khuôn mặt có đặc trưng rất giống nhau.
+2. **Cosine Similarity (đa mẫu):** Mỗi người lưu 5 vector góc mặt đã chuẩn hóa L2 $\{t_{i,1}, \dots, t_{i,5}\}$ trong Room DB (`EmbeddingConverter.toByteArrayList`). Khi so khớp vector truy vấn $q$ với từng người $i$ (`FaceMatcher.kt`):
+   $$s_i = \max_{k} (q \cdot t_{i,k}) \in [-1, 1]$$
+   - Gần `1.0`: khuôn mặt khớp sát với một trong các góc mặt đã đăng ký.
    - Gần `0.0` hoặc âm: khác người / không tương đồng.
 3. **Quy tắc quyết định (`CameraPreviewScreen.kt`):**
    - Sắp xếp điểm giảm dần lấy `top1` và `top2` (nếu danh bạ có $\ge 2$ người).
@@ -194,3 +194,4 @@ Kết quả đo trên **OPPO CPH2325** (`MediaTek MT6765G`, Android 13, RAM `3.7
 - **Thư mục bằng chứng bản quyền gốc:** `docs/licenses/` (`opencv-4.14.0/`, `yunet/`, `sface/`)
 - **Slide thuyết trình:** [docs/FaceRecognition_Presentation.pptx](docs/FaceRecognition_Presentation.pptx)
 - **Kịch bản quay video demo:** [docs/demo-guide.md](docs/demo-guide.md)
+- **Checklist nghiệm thu cuối (Mục 9):** [docs/acceptance-checklist.md](docs/acceptance-checklist.md)

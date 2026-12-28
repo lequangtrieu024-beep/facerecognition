@@ -32,9 +32,10 @@ adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
 1. **0:00 – 0:15 | Mở ứng dụng & Detect live:**
    - Mở app `Face Recognition`, đưa mặt vào khung hình (50–80 cm, ánh sáng phòng).
    - Cho thấy khung bounding box bám mượt theo khuôn mặt và thanh **Debug HUD** hiển thị `FPS`, `det`, `emb`, `match`, `nhiệt độ`.
-2. **0:15 – 0:45 | Đăng ký khuôn mặt (3–5 mẫu):**
-   - Nhấn nút **Đăng ký**, nhập tên (ví dụ `User_Demo`), chụp đủ **3–5 mẫu** (hơi xoay nhẹ góc mặt giữa các mẫu) rồi nhấn **Lưu**.
-   - Mở nút **Danh bạ** để xác nhận người vừa đăng ký đã xuất hiện cùng số mẫu (`sample_count`).
+2. **0:15 – 0:45 | Đăng ký khuôn mặt (5 góc mặt có hướng dẫn):**
+   - Nhấn nút **`Lưu mẫu (0/5)`** theo đúng 5 bước hiển thị trên HUD: **Nhìn thẳng → Quay trái → Quay phải → Ngẩng lên → Cúi xuống** (xoay nhẹ ~15–25° ở 4 góc nghiêng; 5 thẻ `✓ Thẳng · ✓ Trái · ✓ Phải · ✓ Trên · ✓ Dưới` sẽ lần lượt sáng lên).
+   - Khi đủ `5/5`, nhập tên (ví dụ `User_Demo`) trong hộp thoại hiện ra rồi nhấn **Lưu**.
+   - Mở nút **Danh bạ** để xác nhận người vừa đăng ký đã xuất hiện (`5 mẫu (128D L2)`).
 3. **0:45 – 1:10 | Nhận diện đúng chuẩn `[TC4]`:**
    - Quay lại màn hình camera: xác nhận hiển thị đúng tên đã đăng ký và dòng **`Tương đồng (cosine): 0.xxx (ngưỡng 0.600)`** — nhấn mạnh **không dùng `%`**.
    - Chạm bật/tắt nút **Debug** trên HUD để minh họa giao diện sạch khi trình chiếu và giao diện chi tiết (`top1 / top2 / margin`).

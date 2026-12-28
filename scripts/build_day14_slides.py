@@ -272,8 +272,8 @@ def build_presentation():
     add_bullets(s2, Inches(0.8), Inches(2.0), Inches(5.3), Inches(4.5), [
         ("Camera thời gian thực", "CameraX PreviewView + ImageAnalysis 480×640 trên cả Emulator (Webcam0) và điện thoại Android thật."),
         ("AI 100% On-Device", "Tích hợp OpenCV 4.14.0 + YuNet (detect) + SFace (embedding 128-dim), không phụ thuộc server/cloud."),
-        ("Đăng ký & Quản lý Room DB", "Đăng ký bằng 3–5 mẫu ảnh, tính trung bình & chuẩn hóa L2; xem danh sách và xóa người dùng."),
-        ("Nhận diện 1:N & Từ chối người lạ", "So khớp Cosine Similarity với ngưỡng hiệu chỉnh T = 0.60, M = 0.05; trả \"Unknown\" cho người lạ."),
+        ("Đăng ký 5 góc & Room DB", "Hướng dẫn chụp 5 góc (Thẳng · Trái · Phải · Trên · Dưới), lưu đủ 5 vector L2 riêng biệt; xem/sửa tên/xóa trong app."),
+        ("Nhận diện 1:N & Từ chối người lạ", "So khớp đa mẫu (max Cosine Similarity) với ngưỡng hiệu chỉnh T = 0.60, M = 0.05; trả \"Unknown\" cho người lạ."),
         ("Đánh giá & Bàn giao đầy đủ", "Harness ghi CSV trong app, báo cáo C1–C10, hồ sơ license, APK debug/release, demo & slide."),
     ], font_size=12.5, space_after=10)
 
@@ -337,8 +337,8 @@ def build_presentation():
     add_section_title(s3, Inches(0.8), Inches(3.75), Inches(3.45), "Lưu trữ & Đăng ký (Room DB)", BLUE, 14.5)
     add_bullets(s3, Inches(0.8), Inches(4.18), Inches(3.45), Inches(2.4), [
         "Bảng Person(id, name, embedding BLOB, sample_count).",
-        "Enroll 3–5 mẫu khuôn mặt → cộng trung bình → chuẩn hóa L2.",
-        "Flow phản ứng tức thì cập nhật gallery vào ImageAnalysis.",
+        "Enroll 5 góc (Thẳng·Trái·Phải·Trên·Dưới) → lưu 5 vector L2 riêng.",
+        "So khớp lấy max Cosine trên 5 góc (tương thích ngược 1 mẫu cũ).",
     ], font_size=12, space_after=8)
 
     add_card(s3, Inches(4.68), Inches(3.55), Inches(3.95), Inches(3.25))
@@ -407,7 +407,7 @@ def build_presentation():
     fp1.font.color.rgb = NAVY
     fp2 = ftf.add_paragraph()
     fp2.space_before = Pt(6)
-    fp2.text = "2. Cosine Similarity:   sᵢ = q · tᵢ  ∈  [-1, 1]"
+    fp2.text = "2. Multi-template Cosine:   sᵢ = maxₖ(q · tᵢ,ₖ)  ∈  [-1, 1]"
     fp2.font.name = FONT_NAME
     fp2.font.size = Pt(13)
     fp2.font.bold = True
@@ -423,7 +423,7 @@ def build_presentation():
     add_bullets(s5, Inches(0.8), Inches(3.95), Inches(5.5), Inches(2.6), [
         ("Tại sao cần Margin M = 0.05", "Tránh nhận nhầm khi 2 người trong danh bạ có điểm top1 và top2 quá sát nhau (áp dụng khi gallery ≥ 2 người)."),
         ("Thay thế ngưỡng mặc định", "Ngưỡng khởi đầu 0.363 của OpenCV gây FAR_e2e = 21.4% trên máy thật; hiệu chỉnh lên T = 0.60 giảm FAR_e2e còn 4.8%."),
-        ("Unit Test kiểm chứng", "FaceMatcherTest.kt (6/6 test PASS) kiểm tra chuẩn hóa L2, cosine, quy tắc ngưỡng T và margin M."),
+        ("Unit Test kiểm chứng", "FaceMatcherTest.kt (8/8 test PASS) kiểm tra chuẩn hóa L2, multi-template max cosine, ngưỡng T và margin M."),
     ], font_size=12.5, space_after=9)
 
     add_card(s5, Inches(6.78), Inches(1.35), Inches(6.0), Inches(5.45))

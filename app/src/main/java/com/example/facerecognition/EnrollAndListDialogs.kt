@@ -82,7 +82,11 @@ fun EnrollNameDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Đã thu thập $sampleCount mẫu đặc trưng",
+                            text = if (sampleCount == ENROLL_POSE_STEPS.size) {
+                                "Đã thu thập $sampleCount mẫu (Thẳng · Trái · Phải · Trên · Dưới)"
+                            } else {
+                                "Đã thu thập $sampleCount mẫu đặc trưng"
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp
                         )

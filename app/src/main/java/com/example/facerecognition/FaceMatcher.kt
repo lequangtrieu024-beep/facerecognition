@@ -5,7 +5,8 @@ import kotlin.math.sqrt
 data class GalleryTemplate(
     val id: Long,
     val name: String,
-    val embedding: FloatArray // đã chuẩn hóa L2
+    val embedding: FloatArray, // vector đại diện (tương thích ngược)
+    val templates: List<FloatArray> = listOf(embedding) // danh sách các vector góc mặt đã chuẩn hóa L2
 )
 
 data class MatchConfig(
@@ -87,7 +88,11 @@ object FaceMatcher {
 
         val q = l2Normalize(queryEmbedding)
         val scored = gallery
-            .map { person -> person to cosineSimilarity(q, person.embedding) }
+            .map { person ->
+                val vectors = person.templates.ifEmpty { listOf(person.embedding) }
+                val bestScore = vectors.maxOf { template -> cosineSimilarity(q, template) }
+                person to bestScore
+            }
             .sortedByDescending { it.second }
 
         val (top1Person, top1Score) = scored[0]
