@@ -65,6 +65,21 @@ private val ThirdPartyLicenses = listOf(
         sha256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
     ),
     LicenseItem(
+        name = "MiniFASNetV2 & V1SE (Passive Anti-Spoofing)",
+        version = "2.7_80x80 (1.74 MB) + 4_0_0_80x80 (1.74 MB)",
+        license = "Apache-2.0",
+        source = "QingHeYang/Silent-Face-Anti-Spoofing-onnx (gốc minivision-ai)",
+        details = "Phát hành dưới giấy phép Apache License 2.0. Kết hợp 2 góc nhìn scale=2.7 và scale=4.0 để phát hiện ảnh in/màn hình cơ bản. Chi tiết trong docs/licenses/minifasnet/.",
+        sha256 = "V2: 0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8\nV1SE: a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e",
+    ),
+    LicenseItem(
+        name = "ONNX Runtime Android",
+        version = "1.32.0",
+        license = "MIT",
+        source = "github.com/microsoft/onnxruntime · Maven Central",
+        details = "Copyright (c) Microsoft Corporation. Runtime suy luận SFace có cơ chế fallback tự động (XNNPACK -> CPU -> OpenCV).",
+    ),
+    LicenseItem(
         name = "AndroidX, CameraX, Compose, Room & Kotlin",
         version = "Theo cấu hình Gradle",
         license = "Apache-2.0",
@@ -148,7 +163,7 @@ fun LicenseDialog(
                                 lineHeight = 17.sp,
                             )
                             Text(
-                                text = "• Ứng dụng chạy hoàn toàn ngoại tuyến (on-device) và không có cơ chế chống giả mạo (liveness).",
+                                text = "• Passive Liveness (MiniFASNetV2 + V1SE) trên 1 camera RGB chỉ chặn tốt ảnh in và màn hình cơ bản; chưa chống được mặt nạ 3D hoặc màn hình độ phân giải siêu cao.",
                                 color = Color(0xFFE2E8F0),
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,

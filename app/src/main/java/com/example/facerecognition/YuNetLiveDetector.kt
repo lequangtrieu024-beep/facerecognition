@@ -12,12 +12,26 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+data class FaceLandmarks(
+    val rightEyeX: Float,
+    val rightEyeY: Float,
+    val leftEyeX: Float,
+    val leftEyeY: Float,
+    val noseX: Float,
+    val noseY: Float,
+    val rightMouthX: Float,
+    val rightMouthY: Float,
+    val leftMouthX: Float,
+    val leftMouthY: Float,
+)
+
 data class FaceBox(
     val x: Float,
     val y: Float,
     val width: Float,
     val height: Float,
-    val score: Float
+    val score: Float,
+    val landmarks: FaceLandmarks? = null,
 )
 
 data class DetectResult(
@@ -143,7 +157,23 @@ class YuNetLiveDetector(
                 val bw = allData[base + 2] * invScaleX
                 val bh = allData[base + 3] * invScaleY
                 val score = allData[base + 14]
-                results.add(FaceBox(x, y, bw, bh, score))
+                val landmarks = if (cols >= 15) {
+                    FaceLandmarks(
+                        rightEyeX = allData[base + 4] * invScaleX,
+                        rightEyeY = allData[base + 5] * invScaleY,
+                        leftEyeX = allData[base + 6] * invScaleX,
+                        leftEyeY = allData[base + 7] * invScaleY,
+                        noseX = allData[base + 8] * invScaleX,
+                        noseY = allData[base + 9] * invScaleY,
+                        rightMouthX = allData[base + 10] * invScaleX,
+                        rightMouthY = allData[base + 11] * invScaleY,
+                        leftMouthX = allData[base + 12] * invScaleX,
+                        leftMouthY = allData[base + 13] * invScaleY,
+                    )
+                } else {
+                    null
+                }
+                results.add(FaceBox(x, y, bw, bh, score, landmarks))
             }
         }
 

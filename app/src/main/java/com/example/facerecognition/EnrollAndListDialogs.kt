@@ -45,6 +45,7 @@ fun EnrollNameDialog(
     sampleCount: Int,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    subtitleOverride: String? = null,
 ) {
     var name by remember { mutableStateOf("") }
 
@@ -82,7 +83,7 @@ fun EnrollNameDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (sampleCount == ENROLL_POSE_STEPS.size) {
+                            text = subtitleOverride ?: if (sampleCount == ENROLL_POSE_STEPS.size) {
                                 "Đã thu thập $sampleCount mẫu (Thẳng · Trái · Phải · Trên · Dưới)"
                             } else {
                                 "Đã thu thập $sampleCount mẫu đặc trưng"

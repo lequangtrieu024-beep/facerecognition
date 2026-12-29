@@ -13,7 +13,9 @@
 | **1** | **OpenCV Android SDK** | `4.14.0` (`opencv-4.14.0-android-sdk.zip`, module `:opencv`) | **Apache-2.0** | `https://github.com/opencv/opencv/releases/tag/4.14.0` | `2026-12-22` | `e8cfaf2e51f2e2127a6ede91718d1ef7587f8b6e62db922816e7c33a1f1116a7` | `docs/licenses/opencv-4.14.0/` (`LICENSE`, `SOURCE.txt`) | Kèm bản `LICENSE` Apache-2.0, giữ thông báo bản quyền/NOTICE, nêu rõ nếu có sửa đổi |
 | **2** | **YuNet** (Face Detection) | `face_detection_yunet_2023mar.onnx` (`232,589` bytes) | **MIT** | `https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet` · commit `eb9f4f2d4b79b58e5513b5d25d5f0243a8357bf4` (`2026-08-12`) | `2026-12-22` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | `docs/licenses/yunet/` (`LICENSE`, `README.md`, `SHA256SUMS`, `SOURCE.txt`) | Giữ nguyên copyright notice (`Copyright (c) 2020 Shiqi Yu`) và MIT permission notice |
 | **3** | **SFace** (Face Recognition) | `face_recognition_sface_2021dec.onnx` (`38,696,353` bytes) | **Apache-2.0** | `https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface` · commit `eb9f4f2d4b79b58e5513b5d25d5f0243a8357bf4` (`2026-08-12`) | `2026-12-22` | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | `docs/licenses/sface/` (`LICENSE`, `README.md`, `SHA256SUMS`, `SOURCE.txt`) | Kèm bản `LICENSE` Apache-2.0, giữ attribution và ghi chú provenance repo nghiên cứu gốc |
-| **4** | **AndroidX, CameraX, Compose, Room & Kotlin** | CameraX `1.4.1`, Room `2.7.0`, Compose BOM `2026.02.01`, Kotlin `2.2.10` | **Apache-2.0** | Google Maven / Maven Central (`gradle/libs.versions.toml`, `app/build.gradle.kts`) | Tự động qua Gradle | Quản lý bởi Gradle / Maven | `THIRD_PARTY_NOTICES.md` & `app/build.gradle.kts` | Kèm thông báo Apache-2.0 trong `THIRD_PARTY_NOTICES.md` và trong ứng dụng |
+| **4** | **MiniFASNetV2 & V1SE** (Passive Anti-Spoofing) | `2.7_80x80_MiniFASNetV2.onnx` (`1,744,126` B), `4_0_0_80x80_MiniFASNetV1SE.onnx` (`1,743,294` B) | **Apache-2.0** | `https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx` · commit `584d4421d7ac42c59e640796f46e886b0095367a` (`2025-10-13`) · gốc `minivision-ai/Silent-Face-Anti-Spoofing` | `2026-12-29` | `0cbe5cae…fbccb8` / `a25886a8…0fdf1e` | `docs/licenses/minifasnet/` (`LICENSE`, `SHA256SUMS`, `SOURCE.txt`) | Kèm bản `LICENSE` Apache-2.0 và giữ attribution |
+| **5** | **ONNX Runtime Android** | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` | **MIT** | `https://github.com/microsoft/onnxruntime` (Maven Central) | `2026-12-29` | Quản lý bởi Gradle | `THIRD_PARTY_NOTICES.md` & `app/build.gradle.kts` | Giữ copyright notice (`Microsoft Corporation`) và MIT permission notice |
+| **6** | **AndroidX, CameraX, Compose, Room & Kotlin** | CameraX `1.4.1`, Room `2.7.0`, Compose BOM `2026.02.01`, Kotlin `2.2.10` | **Apache-2.0** | Google Maven / Maven Central (`gradle/libs.versions.toml`, `app/build.gradle.kts`) | Tự động qua Gradle | Quản lý bởi Gradle / Maven | `THIRD_PARTY_NOTICES.md` & `app/build.gradle.kts` | Kèm thông báo Apache-2.0 trong `THIRD_PARTY_NOTICES.md` và trong ứng dụng |
 
 ---
 
@@ -25,6 +27,8 @@ Kết quả kiểm tra kích thước thực tế (đảm bảo **không** tải
 | :--- | :---: | :--- | :-: |
 | `face_detection_yunet_2023mar.onnx` | `232,589` bytes | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | **KHỚP 100%** |
 | `face_recognition_sface_2021dec.onnx` | `38,696,353` bytes | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | **KHỚP 100%** |
+| `2.7_80x80_MiniFASNetV2.onnx` | `1,744,126` bytes | `0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8` | **KHỚP 100%** |
+| `4_0_0_80x80_MiniFASNetV1SE.onnx` | `1,743,294` bytes | `a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e` | **KHỚP 100%** |
 
 Lệnh kiểm chứng lại trên Windows PowerShell:
 

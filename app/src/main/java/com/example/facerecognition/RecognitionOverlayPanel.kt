@@ -69,12 +69,21 @@ fun RecognitionInfoPanel(
     galleryCount: Int,
     modifier: Modifier = Modifier,
     onResetSamples: () -> Unit = {},
+    onStartGuidedEnroll: (() -> Unit)? = null,
+    spoofResult: SpoofResult? = null,
+    livenessEnabled: Boolean = true,
+    onToggleLiveness: (() -> Unit)? = null,
+    useGpuBackend: Boolean = false,
+    activeBackendLabel: String = "ORT-XNNPACK",
+    onToggleComputeMode: (() -> Unit)? = null,
     fps: Double = 0.0,
     batteryTempC: Float = 0f,
     thermalMode: String = "COOL",
 ) {
+    val isSpoof = spoofResult != null && !spoofResult.isReal
     val statusColor by animateColorAsState(
         targetValue = when {
+            isSpoof -> Color(0xFFEF4444)
             matchResult?.isMatch == true -> MatchEmerald
             matchResult != null -> UnknownAmber
             else -> IdleSlate
@@ -85,6 +94,7 @@ fun RecognitionInfoPanel(
 
     val badgeTextColor by animateColorAsState(
         targetValue = when {
+            isSpoof -> Color(0xFFFECACA)
             matchResult?.isMatch == true -> MatchTextEmerald
             matchResult != null -> UnknownTextAmber
             else -> Color(0xFFEBE2F0)
@@ -94,6 +104,7 @@ fun RecognitionInfoPanel(
     )
 
     val statusLabel = when {
+        isSpoof -> "GIẢ MẠO"
         matchResult?.isMatch == true -> "ĐÃ KHỚP"
         matchResult != null -> "CHƯA KHỚP"
         else -> "CHỜ KHUÔN MẶT"
@@ -112,6 +123,7 @@ fun RecognitionInfoPanel(
 
     Surface(
         modifier = modifier
+            .widthIn(max = 520.dp)
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -145,11 +157,20 @@ fun RecognitionInfoPanel(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = matchResult?.displayName ?: "No face",
-                            color = if (matchResult?.isMatch == true) MatchTextEmerald else Color.White,
-                            fontSize = 20.sp,
+                            text = if (isSpoof) {
+                                spoofResult.warningText
+                            } else {
+                                matchResult?.displayName ?: "No face"
+                            },
+                            color = when {
+                                isSpoof -> Color(0xFFFECACA)
+                                matchResult?.isMatch == true -> MatchTextEmerald
+                                else -> Color.White
+                            },
+                            fontSize = if (isSpoof) 16.sp else 20.sp,
+                            lineHeight = if (isSpoof) 20.sp else 24.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = if (isSpoof) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
@@ -201,7 +222,7 @@ fun RecognitionInfoPanel(
             }
 
             // Quy tắc TC4: CHỈ hiển thị cosine similarity thô, KHÔNG nhân 100, KHÔNG dùng "%"
-            if (matchResult?.top1Id != null) {
+            if (!isSpoof && matchResult?.top1Id != null) {
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val animatedScore by animateFloatAsState(
@@ -263,159 +284,204 @@ fun RecognitionInfoPanel(
                 }
             }
 
-            // Thanh lấy mẫu đăng ký khuôn mặt (5 góc: Thẳng, Trái, Phải, Trên, Dưới)
-            Spacer(modifier = Modifier.height(10.dp))
-            val targetSamples = ENROLL_POSE_STEPS.size
-            val currentPosePrompt = if (galleryCount < targetSamples) {
-                "Mẫu ${galleryCount + 1}/$targetSamples: ${ENROLL_POSE_STEPS[galleryCount]}"
-            } else {
-                "Đã đủ $targetSamples/$targetSamples mẫu đăng ký"
-            }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.White.copy(alpha = 0.07f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Khi đã có chế độ Đăng ký tự động 5 góc (khung oval), chỉ hiện 1 thanh CTA gọn để không che mặt
+            Spacer(modifier = Modifier.height(8.dp))
+            if (onStartGuidedEnroll != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
+                        Text(
+                            text = "Đăng ký khuôn mặt (5 góc tự động)",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = PrimaryBlue,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable(onClick = onStartGuidedEnroll),
                         ) {
                             Text(
-                                text = currentPosePrompt,
-                                color = Color.White,
-                                fontSize = 12.5.sp,
+                                text = "Đăng ký 5 góc",
+                                color = Color.Black,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .width(86.dp)
-                                        .height(6.dp),
-                                ) {
-                                    val gap = 4.dp.toPx()
-                                    val radius = size.height / 2f
-                                    var curX = 0f
-                                    repeat(targetSamples) { index ->
-                                        val filled = index < galleryCount
-                                        val segWidth = if (filled) 15.dp.toPx() else 11.dp.toPx()
-                                        drawRoundRect(
-                                            color = if (filled) AccentCyan else Color.White.copy(alpha = 0.24f),
-                                            topLeft = Offset(curX, 0f),
-                                            size = Size(segWidth, size.height),
-                                            cornerRadius = CornerRadius(radius, radius),
-                                        )
-                                        curX += segWidth + gap
-                                    }
-                                }
-                                Text(
-                                    text = "$galleryCount/$targetSamples",
-                                    color = Color(0xFFCBE1CB),
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (galleryCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = Color(0xFFEF4444).copy(alpha = 0.22f),
-                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable(onClick = onResetSamples),
-                                ) {
-                                    Text(
-                                        text = "Hủy",
-                                        color = Color(0xFFFEE2E2),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = PrimaryBlue,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onEnrollSample),
-                            ) {
-                                Text(
-                                    text = "Lưu mẫu ($galleryCount/$targetSamples)",
-                                    color = Color.Black,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
                         }
                     }
+                }
+            } else {
+                val targetSamples = ENROLL_POSE_STEPS.size
+                val currentPosePrompt = if (galleryCount < targetSamples) {
+                    "Mẫu ${galleryCount + 1}/$targetSamples: ${ENROLL_POSE_STEPS[galleryCount]}"
+                } else {
+                    "Đã đủ $targetSamples/$targetSamples mẫu đăng ký"
+                }
 
-                    // 5 thẻ góc mặt: Thẳng · Trái · Phải · Trên · Dưới
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.07f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        EnrollPoseShortLabels.forEachIndexed { index, label ->
-                            val isDone = index < galleryCount
-                            val isCurrent = index == galleryCount
-                            val chipBg = when {
-                                isDone -> MatchEmerald.copy(alpha = 0.28f)
-                                isCurrent -> Color.Black.copy(alpha = 0.22f)
-                                else -> Color.Black.copy(alpha = 0.06f)
-                            }
-                            val chipBorder = when {
-                                isDone -> AccentCyan.copy(alpha = 0.65f)
-                                isCurrent -> Color.White.copy(alpha = 0.85f)
-                                else -> Color.White.copy(alpha = 0.12f)
-                            }
-                            val chipText = when {
-                                isDone -> Color(0xFFA7F3D0)
-                                isCurrent -> Color.White
-                                else -> Color(0xFFCBD5E1).copy(alpha = 0.72f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = currentPosePrompt,
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .width(86.dp)
+                                            .height(6.dp),
+                                    ) {
+                                        val gap = 4.dp.toPx()
+                                        val radius = size.height / 2f
+                                        var curX = 0f
+                                        repeat(targetSamples) { index ->
+                                            val filled = index < galleryCount
+                                            val segWidth = if (filled) 15.dp.toPx() else 11.dp.toPx()
+                                            drawRoundRect(
+                                                color = if (filled) AccentCyan else Color.White.copy(alpha = 0.24f),
+                                                topLeft = Offset(curX, 0f),
+                                                size = Size(segWidth, size.height),
+                                                cornerRadius = CornerRadius(radius, radius),
+                                            )
+                                            curX += segWidth + gap
+                                        }
+                                    }
+                                    Text(
+                                        text = "$galleryCount/$targetSamples",
+                                        color = Color(0xFFCBE1CB),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
                             }
 
-                            Surface(
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(8.dp),
-                                color = chipBg,
-                                border = BorderStroke(1.dp, chipBorder),
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center,
+                                if (galleryCount > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFFEF4444).copy(alpha = 0.22f),
+                                        border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(onClick = onResetSamples),
+                                    ) {
+                                        Text(
+                                            text = "Hủy",
+                                            color = Color(0xFFFEE2E2),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = PrimaryBlue,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onEnrollSample),
                                 ) {
                                     Text(
-                                        text = if (isDone) "✓ $label" else label,
-                                        color = chipText,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (isCurrent || isDone) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
+                                        text = "Lưu mẫu ($galleryCount/$targetSamples)",
+                                        color = Color.Black,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     )
+                                }
+                            }
+                        }
+
+                        // 5 thẻ góc mặt: Thẳng · Trái · Phải · Trên · Dưới
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            EnrollPoseShortLabels.forEachIndexed { index, label ->
+                                val isDone = index < galleryCount
+                                val isCurrent = index == galleryCount
+                                val chipBg = when {
+                                    isDone -> MatchEmerald.copy(alpha = 0.28f)
+                                    isCurrent -> Color.Black.copy(alpha = 0.22f)
+                                    else -> Color.Black.copy(alpha = 0.06f)
+                                }
+                                val chipBorder = when {
+                                    isDone -> AccentCyan.copy(alpha = 0.65f)
+                                    isCurrent -> Color.White.copy(alpha = 0.85f)
+                                    else -> Color.White.copy(alpha = 0.12f)
+                                }
+                                val chipText = when {
+                                    isDone -> Color(0xFFA7F3D0)
+                                    isCurrent -> Color.White
+                                    else -> Color(0xFFCBD5E1).copy(alpha = 0.72f)
+                                }
+
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = chipBg,
+                                    border = BorderStroke(1.dp, chipBorder),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (isDone) "✓ $label" else label,
+                                            color = chipText,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isCurrent || isDone) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -425,16 +491,121 @@ fun RecognitionInfoPanel(
 
             // Chế độ Debug (chỉ dùng khi test/đánh giá, ẩn khi demo)
             AnimatedVisibility(
-                visible = showDebug && matchResult != null,
+                visible = showDebug && (matchResult != null || spoofResult != null || onToggleLiveness != null || onToggleComputeMode != null),
                 enter = fadeIn(tween(180)) + expandVertically(tween(220)),
                 exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
             ) {
-                if (matchResult != null) {
-                    Column {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            color = Color.Black.copy(alpha = 0.12f),
-                        )
+                Column {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = Color.Black.copy(alpha = 0.12f),
+                    )
+                    if (spoofResult != null || onToggleLiveness != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = when {
+                                    !livenessEnabled -> "Liveness: OFF (bỏ qua trên webcam/test)"
+                                    spoofResult != null -> String.format(
+                                        Locale.US,
+                                        "Liveness: %s (%.2f) | spoof_ms: %.1f",
+                                        spoofResult.label.debugName,
+                                        spoofResult.realScore,
+                                        spoofResult.spoofMs,
+                                    )
+                                    else -> "Liveness: ON"
+                                },
+                                color = when {
+                                    !livenessEnabled -> Color(0xFFFDE68A)
+                                    spoofResult?.isReal == true -> Color(0xFF86EFAC)
+                                    spoofResult != null -> Color(0xFFFCA5A5)
+                                    else -> Color(0xFFCBD5E1)
+                                },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (onToggleLiveness != null) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (livenessEnabled) {
+                                        Color(0xFF10B981).copy(alpha = 0.25f)
+                                    } else {
+                                        Color(0xFFF59E0B).copy(alpha = 0.28f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (livenessEnabled) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onToggleLiveness),
+                                ) {
+                                    Text(
+                                        text = if (livenessEnabled) "Tắt" else "Bật",
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onToggleComputeMode != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "SFace: $activeBackendLabel",
+                                color = if (useGpuBackend) Color(0xFF7DD3FC) else Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (useGpuBackend) {
+                                    Color(0xFF0EA5E9).copy(alpha = 0.28f)
+                                } else {
+                                    Color(0xFF6366F1).copy(alpha = 0.28f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (useGpuBackend) Color(0xFF38BDF8) else Color(0xFF818CF8),
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(onClick = onToggleComputeMode),
+                            ) {
+                                Text(
+                                    text = if (useGpuBackend) "GPU → CPU" else "CPU → GPU",
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (matchResult != null) {
                         val top2Str = matchResult.top2Score?.let {
                             String.format(Locale.US, "%.3f", it)
                         } ?: "N/A"
@@ -456,46 +627,46 @@ fun RecognitionInfoPanel(
                                 thermalMode,
                             ),
                             color = Color(0xFFBAFDDE),
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
+                            lineHeight = 15.sp,
                         )
+                    }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            LatencyBadge(
-                                label = "fps",
-                                value = String.format(Locale.US, "%.1f", fps),
-                                modifier = Modifier.weight(1f),
-                            )
-                            LatencyBadge(
-                                label = "det",
-                                value = String.format(Locale.US, "%.1f ms", detectMs),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LatencyBadge(
+                            label = "fps",
+                            value = String.format(Locale.US, "%.1f", fps),
+                            modifier = Modifier.weight(1f),
+                        )
+                        LatencyBadge(
+                            label = "det",
+                            value = String.format(Locale.US, "%.1f ms", detectMs),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            LatencyBadge(
-                                label = "emb",
-                                value = String.format(Locale.US, "%.1f ms", embedMs),
-                                modifier = Modifier.weight(1f),
-                            )
-                            LatencyBadge(
-                                label = "match",
-                                value = String.format(Locale.US, "%.2f ms", matchResult.matchMs),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LatencyBadge(
+                            label = "emb",
+                            value = String.format(Locale.US, "%.1f ms", embedMs),
+                            modifier = Modifier.weight(1f),
+                        )
+                        LatencyBadge(
+                            label = "match",
+                            value = String.format(Locale.US, "%.2f ms", matchResult?.matchMs ?: 0.0),
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

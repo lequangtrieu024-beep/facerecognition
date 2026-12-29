@@ -8,6 +8,7 @@
 
 - **Camera thời gian thực:** CameraX `1.4.1` (`PreviewView` + `ImageAnalysis` `480×640`, `STRATEGY_KEEP_ONLY_LATEST`, hỗ trợ xoay/lật gương camera trước và sau).
 - **Phát hiện khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN`, tự động co kích thước đầu vào (`maxInputSide = 320`) để giảm độ trễ và quy đổi ngược tọa độ bounding box + 5 landmarks về ảnh gốc.
+- **Chống giả mạo thụ động (`MiniFASNetV2 + V1SE`):** Kết hợp 2 mô hình ONNX (`2.7_80x80_MiniFASNetV2.onnx`, `scale=2.7` và `4_0_0_80x80_MiniFASNetV1SE.onnx`, `scale=4.0`) chạy qua OpenCV DNN + làm mượt 3 frame (`2/3` vote mới báo giả). Khi phát hiện giả mạo (Ảnh in / Màn hình), khung mặt chuyển đỏ, bỏ qua `SFace` để tiết kiệm CPU và **chặn luôn đăng ký** vào Room DB.
 - **Trích xuất embedding (`SFace`):** `face_recognition_sface_2021dec.onnx` qua OpenCV `FaceRecognizerSF` (`alignCrop` bằng 5 landmarks → `feature` 128 chiều → chuẩn hóa L2).
 - **Quản lý danh bạ ngoại tuyến (`Room DB`):** Đăng ký người dùng theo **5 góc mặt có hướng dẫn (`Nhìn thẳng · Quay trái · Quay phải · Ngẩng lên · Cúi xuống`)**, lưu đầy đủ 5 vector L2 riêng biệt vào Room DB (tương thích ngược với bản ghi 1 vector cũ); xem danh sách, đổi tên và xóa người dùng ngay trong app.
 - **Nhận diện 1:N & Hiển thị chuẩn nghĩa (`[TC4]`):** So khớp đa mẫu bằng **Cosine Similarity** (lấy điểm `max` trên các mẫu góc mặt của từng người), trả tên người khớp hoặc `"Unknown"`, hiển thị `"Tương đồng (cosine)"` (**không** hiển thị `%` / xác suất) cùng FPS trực tiếp trên HUD.
@@ -47,6 +48,8 @@ Hai file mô hình nằm tại `app/src/main/assets/`:
 | :--- | :---: | :--- | :---: |
 | `face_detection_yunet_2023mar.onnx` | `232,589` bytes | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | MIT |
 | `face_recognition_sface_2021dec.onnx` | `38,696,353` bytes | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+| `2.7_80x80_MiniFASNetV2.onnx` | `1,744,126` bytes | `0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8` | Apache-2.0 |
+| `4_0_0_80x80_MiniFASNetV1SE.onnx` | `1,743,294` bytes | `a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e` | Apache-2.0 |
 
 Kiểm tra nhanh trên Windows PowerShell:
 
@@ -174,14 +177,16 @@ Kết quả đo trên **OPPO CPH2325** (`MediaTek MT6765G`, Android 13, RAM `3.7
 | **Gate G1 / G2 / G3 (On-device)** | **PASS** trên Emulator & OPPO CPH2325 | Chi tiết tại [docs/smoke-test.md](docs/smoke-test.md) |
 | **Ngưỡng chọn (`T = 0.60, M = 0.05`)** | `TAR_det = 86.3%` · `TAR_e2e = 84.4%` · `TRR_e2e = 95.2%` · `FAR_e2e = 4.8%` | EER ≈ `10.4%` tại `T = 0.57`; `MisID = 0.0%` |
 | **Nền không có mặt (C7)** | `FP = 0.0%` (`0/64` frame) | Không phát sinh bounding box giả |
-| **Hiệu năng Trước → Sau tối ưu** | **`2.78 → 5.89 FPS`** (`+112%`), `total_ms` p50 **`324.0 → 67.4 ms`** | Tải CPU giảm ~50% (`452–531% → 256–270%`) |
+| **Hiệu năng Trước → Sau tối ưu (chưa bật Liveness)** | **`2.78 → 5.89 FPS`** (`+112%`), `total_ms` p50 **`324.0 → 67.4 ms`** | Tải CPU giảm ~50% (`452–531% → 256–270%`) |
+| **Khi bật MiniFASNetV2 + V1SE (đo nhanh bản `release`)** | **`7.0–8.1 FPS`** (lúc `COOL`, `38.4–38.6°C`), `spoof_ms` = **`40.4–51.7 ms`** | 2 model `80×80` chạy nhanh (~`40–52 ms`); bỏ qua `SFace` khi báo giả mạo |
 | **Chạy bền C10 (12 phút)** | Ổn định `12/12` phút, không crash/OOM | RAM PSS `235.7–284.8 MB`, nhiệt `43.9–44.4°C`, pin `-1%` |
 
 > **Hạn chế chính (báo cáo trung thực):**
 > - Cỡ mẫu đánh giá nhỏ (thiết lập solo, 2 ID trong DB, một số mẫu impostor dùng ảnh qua màn hình phụ) và chưa tách tập calibration/test độc lập.
 > - Chưa có log CSV cỡ lớn tách riêng cho `C2` (thiếu sáng) và `C3` (góc nghiêng sâu).
-> - Không có chống giả mạo (**liveness / anti-spoofing**).
-> - FPS thực tế (`5.89 FPS`) thấp hơn giả thuyết ban đầu (`≥ 10 FPS`) do giới hạn CPU thuần `MT6765G` (Cortex-A53) chạy ONNX FP32.
+> - **Passive Liveness (`MiniFASNetV2 + V1SE`) trên 1 camera RGB chỉ chặn tốt ảnh in và màn hình điện thoại/máy tính cơ bản; chưa chống được mặt nạ 3D hoặc màn hình độ phân giải siêu cao.**
+> - Điểm `cosine similarity` và `realScore` của MiniFASNet đều **chưa calibration** nên không mang ý nghĩa xác suất (`%`).
+> - FPS thực tế trên `MT6765G` (Cortex-A53) khi chạy dài hạn/nóng máy vẫn dưới giả thuyết ban đầu (`≥ 10 FPS`).
 
 ---
 

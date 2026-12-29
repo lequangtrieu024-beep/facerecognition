@@ -25,11 +25,14 @@ fun FaceOverlay(
     frameWidth: Int,
     frameHeight: Int,
     isMatch: Boolean? = null,
+    isSpoof: Boolean = false,
+    fitInside: Boolean = false,
 ) {
-    val targetPrimaryColor = when (isMatch) {
-        true -> Color(0xFF10B981)
-        false -> Color(0xFFF59E0B)
-        null -> Color(0xFF38BDF8)
+    val targetPrimaryColor = when {
+        isSpoof -> Color(0xFFEF4444) // đỏ cảnh báo giả mạo
+        isMatch == true -> Color(0xFF10B981)
+        isMatch == false -> Color(0xFFF59E0B)
+        else -> Color(0xFF38BDF8)
     }
     val primaryAccent by animateColorAsState(
         targetValue = targetPrimaryColor,
@@ -41,11 +44,18 @@ fun FaceOverlay(
     Canvas(modifier = Modifier.fillMaxSize()) {
         if ((frameWidth <= 0) || (frameHeight <= 0) || faces.isEmpty()) return@Canvas
 
-        // PreviewView đang dùng ScaleType.FILL_CENTER
-        val scale = max(
-            size.width / frameWidth.toFloat(),
-            size.height / frameHeight.toFloat()
-        )
+        // FILL_CENTER dùng max, còn ContentScale.Fit (chế độ Video) dùng min
+        val scale = if (fitInside) {
+            min(
+                size.width / frameWidth.toFloat(),
+                size.height / frameHeight.toFloat()
+            )
+        } else {
+            max(
+                size.width / frameWidth.toFloat(),
+                size.height / frameHeight.toFloat()
+            )
+        }
         val dx = (size.width - frameWidth * scale) / 2f
         val dy = (size.height - frameHeight * scale) / 2f
 
