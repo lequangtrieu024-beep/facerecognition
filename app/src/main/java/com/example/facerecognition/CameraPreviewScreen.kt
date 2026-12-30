@@ -6,6 +6,8 @@ import android.hardware.camera2.CameraManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -216,7 +218,28 @@ fun CameraPreviewScreen(
     val latestActualIsFront by rememberUpdatedState(actualIsFrontState)
     val latestUseFrontCamera by rememberUpdatedState(useFrontCamera)
     val cameraResetToken = remember { AtomicInteger(0) }
+    val deviceRotationRef = remember { AtomicInteger(Surface.ROTATION_0) }
     val isDisposed = remember { AtomicBoolean(false) }
+
+    // Theo dõi góc xoay vật lý của điện thoại (kể cả khi khóa xoay màn hình Auto-Rotate OFF)
+    // để luôn dựng thẳng khuôn mặt cho YuNet / MiniFASNet / SFace khi người dùng quay ngang máy
+    DisposableEffect(context) {
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                val prev = deviceRotationRef.get()
+                val next = OrientationRotationHelper.orientationToSurfaceRotation(orientation, prev)
+                if (next != prev) {
+                    deviceRotationRef.set(next)
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) {
+            listener.enable()
+        }
+        onDispose {
+            listener.disable()
+        }
+    }
 
     LaunchedEffect(useFrontCamera, boundCameraProvider, boundPreview, boundImageAnalysis) {
         val provider = boundCameraProvider ?: return@LaunchedEffect
@@ -350,6 +373,7 @@ fun CameraPreviewScreen(
                         boundImageAnalysis = imageAnalysis
 
                         var lastResetToken = cameraResetToken.get()
+                        var lastCwSteps = 0
 
                         imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                             if (isDisposed.get()) {
@@ -362,6 +386,16 @@ fun CameraPreviewScreen(
                                 pipeline.resetTracking()
                             }
 
+                            val displayRotation = when (runCatching { previewView.display?.rotation }.getOrNull()) {
+                                Surface.ROTATION_90 -> Surface.ROTATION_90
+                                Surface.ROTATION_180 -> Surface.ROTATION_180
+                                Surface.ROTATION_270 -> Surface.ROTATION_270
+                                else -> Surface.ROTATION_0
+                            }
+                            if (imageAnalysis.targetRotation != displayRotation) {
+                                imageAnalysis.targetRotation = displayRotation
+                            }
+
                             val nowElapsed = SystemClock.elapsedRealtime()
                             if (pipeline.shouldSkipCameraFrame(nowElapsed)) {
                                 imageProxy.close()
@@ -369,14 +403,26 @@ fun CameraPreviewScreen(
                             }
 
                             try {
-                                val bgrMat = preprocessor.processToBgr(
+                                val displayBgr = preprocessor.processToBgr(
                                     imageProxy = imageProxy,
                                     isFrontCamera = latestActualIsFront,
                                 ) ?: return@setAnalyzer
 
+                                val displayW = displayBgr.cols()
+                                val displayH = displayBgr.rows()
+                                val cwSteps = OrientationRotationHelper.computeUprightCwSteps(
+                                    displayRotation = displayRotation,
+                                    deviceRotation = deviceRotationRef.get(),
+                                )
+                                if (cwSteps != lastCwSteps) {
+                                    lastCwSteps = cwSteps
+                                    pipeline.resetTracking()
+                                }
+                                val uprightBgr = preprocessor.rotateForUpright(displayBgr, cwSteps)
+
                                 val curSettings = latestSettings
                                 val out = pipeline.processBgrFrame(
-                                    bgrMat = bgrMat,
+                                    bgrMat = uprightBgr,
                                     gallery = latestGallery,
                                     settings = curSettings,
                                     effectiveLivenessEnabled = curSettings.livenessEnabled,
@@ -384,8 +430,32 @@ fun CameraPreviewScreen(
                                     nowElapsedMs = nowElapsed,
                                 ) ?: return@setAnalyzer
 
-                                detectResult = out.detectResult
-                                labeledFaces = out.labeledFaces
+                                // Quy đổi ngược tọa độ bbox về hệ tọa độ hiển thị PreviewView nếu đã xoay dựng thẳng
+                                val uiDetect = if (cwSteps == 0) {
+                                    out.detectResult
+                                } else {
+                                    out.detectResult.copy(
+                                        faces = out.detectResult.faces.map {
+                                            OrientationRotationHelper.mapBoxFromUprightToDisplay(it, cwSteps, displayW, displayH)
+                                        },
+                                        frameWidth = displayW,
+                                        frameHeight = displayH,
+                                    )
+                                }
+                                val uiLabeledFaces = if (cwSteps == 0) {
+                                    out.labeledFaces
+                                } else {
+                                    out.labeledFaces.map { item ->
+                                        item.copy(
+                                            face = OrientationRotationHelper.mapBoxFromUprightToDisplay(
+                                                item.face, cwSteps, displayW, displayH
+                                            )
+                                        )
+                                    }
+                                }
+
+                                detectResult = uiDetect
+                                labeledFaces = uiLabeledFaces
                                 matchResult = out.primaryMatch
                                 spoofResult = out.primarySpoof
                                 qualityBadge = out.primaryQualityBadge

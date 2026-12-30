@@ -21,6 +21,7 @@ class FramePreprocessor {
     private var yuvMat = Mat()
     private val bgrMat = Mat()
     private val rotatedMat = Mat()
+    private val uprightMat = Mat()
 
     fun processToBgr(imageProxy: ImageProxy, isFrontCamera: Boolean): Mat? = synchronized(lock) {
         if (isReleased) return null
@@ -130,11 +131,89 @@ class FramePreprocessor {
         return rotatedMat
     }
 
+    /**
+     * Xoay ảnh BGR theo [cwSteps] (0..3 bước 90° theo chiều kim đồng hồ) để khuôn mặt luôn dựng thẳng
+     * khi người dùng xoay ngang điện thoại trong lúc khóa xoay màn hình (Auto-Rotate OFF).
+     */
+    fun rotateForUpright(displayBgr: Mat, cwSteps: Int): Mat = synchronized(lock) {
+        if (isReleased) return displayBgr
+        return when ((cwSteps % 4 + 4) % 4) {
+            1 -> {
+                Core.rotate(displayBgr, uprightMat, Core.ROTATE_90_CLOCKWISE)
+                uprightMat
+            }
+            2 -> {
+                Core.rotate(displayBgr, uprightMat, Core.ROTATE_180)
+                uprightMat
+            }
+            3 -> {
+                Core.rotate(displayBgr, uprightMat, Core.ROTATE_90_COUNTERCLOCKWISE)
+                uprightMat
+            }
+            else -> displayBgr
+        }
+    }
+
     fun release() = synchronized(lock) {
         if (isReleased) return
         isReleased = true
         yuvMat.release()
         bgrMat.release()
         rotatedMat.release()
+        uprightMat.release()
+    }
+}
+
+/**
+ * Hỗ trợ xoay khung hình theo cảm biến trọng lực (OrientationEventListener) khi người dùng quay ngang
+ * điện thoại và quy đổi ngược tọa độ bounding box về đúng hệ tọa độ PreviewView đang hiển thị.
+ */
+object OrientationRotationHelper {
+    /**
+     * Quy đổi góc cảm biến [orientationDegrees] (0..359) sang Surface.ROTATION_* (0..3) có hysteresis ±30°.
+     */
+    fun orientationToSurfaceRotation(orientationDegrees: Int, currentRotation: Int): Int {
+        if (orientationDegrees < 0) return currentRotation
+        return when (orientationDegrees) {
+            in 0..30, in 330..359 -> 0 // Surface.ROTATION_0 (dọc đứng)
+            in 60..120 -> 3            // Surface.ROTATION_270 (ngang quay phải)
+            in 150..210 -> 2           // Surface.ROTATION_180 (ngược đầu)
+            in 240..300 -> 1           // Surface.ROTATION_90 (ngang quay trái)
+            else -> currentRotation
+        }
+    }
+
+    /**
+     * Số bước xoay 90° theo chiều kim đồng hồ (0..3) cần áp dụng lên ảnh hiển thị (display)
+     * để dựng thẳng khuôn mặt cho YuNet / MiniFASNet / SFace.
+     */
+    fun computeUprightCwSteps(displayRotation: Int, deviceRotation: Int): Int {
+        return ((displayRotation - deviceRotation) % 4 + 4) % 4
+    }
+
+    /**
+     * Quy đổi ngược FaceBox từ ảnh dựng thẳng (upright) về lại ảnh gốc theo hiển thị PreviewView (displayW x displayH).
+     */
+    fun mapBoxFromUprightToDisplay(
+        box: FaceBox,
+        cwSteps: Int,
+        displayW: Int,
+        displayH: Int,
+    ): FaceBox {
+        val steps = (cwSteps % 4 + 4) % 4
+        if (steps == 0) return box
+        val (nx, ny, nw, nh) = when (steps) {
+            1 -> listOf(box.y, displayH - (box.x + box.width), box.height, box.width)
+            2 -> listOf(displayW - (box.x + box.width), displayH - (box.y + box.height), box.width, box.height)
+            3 -> listOf(displayW - (box.y + box.height), box.x, box.height, box.width)
+            else -> listOf(box.x, box.y, box.width, box.height)
+        }
+        return box.copy(
+            x = nx,
+            y = ny,
+            width = nw,
+            height = nh,
+            landmarks = null,
+        )
     }
 }

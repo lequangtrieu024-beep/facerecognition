@@ -220,4 +220,29 @@ class FaceMatcherTest {
         throttle.onNoFace()
         assertEquals(listOf("MATCH:2"), throttle.onMatchedKeys(setOf("MATCH:2"), 76_000L))
     }
+
+    @Test
+    fun orientationRotationHelper_mapsLandscapeAnglesAndInverseBoxesAccurately() {
+        // Khi UI khóa dọc (displayRotation=0) và người dùng quay ngang trái (270° -> ROTATION_90=1)
+        val rotLeft = OrientationRotationHelper.orientationToSurfaceRotation(270, 0)
+        assertEquals(1, rotLeft)
+        val cwStepsLeft = OrientationRotationHelper.computeUprightCwSteps(displayRotation = 0, deviceRotation = rotLeft)
+        assertEquals(3, cwStepsLeft) // cần xoay 90° CCW (3 bước CW) để dựng thẳng mặt
+
+        // Quy đổi ngược bbox từ ảnh dựng thẳng (640x480) về màn hình dọc (480x640)
+        val uprightBox = FaceBox(x = 200f, y = 40f, width = 120f, height = 140f, score = 0.95f)
+        val mappedLeft = OrientationRotationHelper.mapBoxFromUprightToDisplay(
+            box = uprightBox,
+            cwSteps = cwStepsLeft,
+            displayW = 480,
+            displayH = 640,
+        )
+        assertEquals(300f, mappedLeft.x, 1e-3f) // 480 - (40 + 140)
+        assertEquals(200f, mappedLeft.y, 1e-3f)
+        assertEquals(140f, mappedLeft.width, 1e-3f)
+        assertEquals(120f, mappedLeft.height, 1e-3f)
+
+        // Khi Auto-Rotate BẬT (displayRotation == deviceRotation) => 0 bước xoay
+        assertEquals(0, OrientationRotationHelper.computeUprightCwSteps(displayRotation = 1, deviceRotation = 1))
+    }
 }
