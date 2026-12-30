@@ -142,6 +142,8 @@ fun CameraPreviewScreen(
             context = context,
             mode = "CAMERA",
             initialUseGpu = settings.useGpuBackend,
+            initialUseInt8 = settings.useInt8SFace,
+            initialMaxInputSide = settings.yunetMaxInputSide,
         )
     }
 
@@ -183,6 +185,7 @@ fun CameraPreviewScreen(
 
     var pendingSamples by remember { mutableStateOf(listOf<FloatArray>()) }
     var pendingAvatarJpeg by remember { mutableStateOf<ByteArray?>(null) }
+    var updatingPersonTarget by remember { mutableStateOf<PersonEntity?>(null) }
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -471,9 +474,27 @@ fun CameraPreviewScreen(
                                     enrollUiState = out.enrollUiState
                                 }
                                 if (out.completedEnrollSamples != null) {
-                                    pendingSamples = out.completedEnrollSamples
-                                    pendingAvatarJpeg = out.completedEnrollAvatar
-                                    showEnrollDialog = true
+                                    val target = updatingPersonTarget
+                                    if (target != null) {
+                                        val merged = GalleryBackupManager.mergeNewSamples(
+                                            existing = target,
+                                            newSamples = out.completedEnrollSamples,
+                                            newAvatarJpeg = out.completedEnrollAvatar,
+                                        )
+                                        scope.launch {
+                                            personDao.updateTemplates(
+                                                id = merged.id,
+                                                embedding = merged.embedding,
+                                                sampleCount = merged.sampleCount,
+                                                avatarJpeg = merged.avatarJpeg,
+                                            )
+                                        }
+                                        updatingPersonTarget = null
+                                    } else {
+                                        pendingSamples = out.completedEnrollSamples
+                                        pendingAvatarJpeg = out.completedEnrollAvatar
+                                        showEnrollDialog = true
+                                    }
                                 }
                                 if (out.newHistoryLogs.isNotEmpty()) {
                                     scope.launch {
@@ -552,15 +573,25 @@ fun CameraPreviewScreen(
                     val (state, completed, avatar) = pipeline.skipCurrentEnrollSlot()
                     enrollUiState = state
                     if (completed != null) {
-                        pendingSamples = completed
-                        pendingAvatarJpeg = avatar
-                        showEnrollDialog = true
+                        val target = updatingPersonTarget
+                        if (target != null) {
+                            val merged = GalleryBackupManager.mergeNewSamples(target, completed, avatar)
+                            scope.launch {
+                                personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                            }
+                            updatingPersonTarget = null
+                        } else {
+                            pendingSamples = completed
+                            pendingAvatarJpeg = avatar
+                            showEnrollDialog = true
+                        }
                     }
                 },
                 onCancel = {
                     enrollUiState = pipeline.cancelEnroll()
                     pendingSamples = emptyList()
                     pendingAvatarJpeg = null
+                    updatingPersonTarget = null
                 },
             )
         } else {
@@ -707,6 +738,20 @@ fun CameraPreviewScreen(
                 },
                 onDelete = { id ->
                     scope.launch { personDao.deleteById(id) }
+                },
+                onAddSamples = { person ->
+                    showListDialog = false
+                    updatingPersonTarget = person
+                    pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
+                    enrollUiState = pipeline.startGuidedEnroll()
+                },
+                onImportPersons = { imported ->
+                    scope.launch {
+                        for (p in imported) {
+                            personDao.insert(p)
+                        }
+                    }
                 },
                 onDismiss = { showListDialog = false }
             )

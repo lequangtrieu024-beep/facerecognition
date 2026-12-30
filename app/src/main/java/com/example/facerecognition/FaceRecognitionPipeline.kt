@@ -43,6 +43,8 @@ class FaceRecognitionPipeline(
     context: Context,
     private val mode: String,
     initialUseGpu: Boolean = false,
+    initialUseInt8: Boolean = false,
+    initialMaxInputSide: Int = AppSettings.FAR_DETECT_SIDE,
 ) {
     private class FaceTrackSlot(
         var lastBox: FaceBox,
@@ -61,12 +63,18 @@ class FaceRecognitionPipeline(
         var qualityHint: String? = null,
     )
 
-    private val detector = YuNetLiveDetector(context)
+    private val detector = YuNetLiveDetector(context, maxInputSide = initialMaxInputSide)
     private val spoofDetector = MiniFASNetSpoofDetector(context, useDualModel = true)
-    private val embedder = SFaceEmbedder(context, initialUseGpu = initialUseGpu)
+    private val embedder = SFaceEmbedder(
+        context = context,
+        initialUseGpu = initialUseGpu,
+        initialUseInt8 = initialUseInt8,
+    )
     private val qualityEvaluator = EnrollmentQualityEvaluator()
     private val enrollController = EnrollmentSessionController()
     private val enrollSpoofSmoother = SpoofTemporalSmoother(windowSize = 3, spoofVotesRequired = 2)
+    private val activeLiveness = ActiveLivenessController()
+    private val feedbackManager = FeedbackManager(context)
     private val thermalGovernor = ThermalGovernor(context)
     private val evalLogger = EvalLogger(context)
     private val metricsLogger = MetricsConsoleLogger(mode = mode)
@@ -80,6 +88,12 @@ class FaceRecognitionPipeline(
     @Volatile
     private var appliedUseGpu = initialUseGpu
 
+    @Volatile
+    private var appliedUseInt8 = initialUseInt8
+
+    @Volatile
+    private var appliedMaxInputSide = initialMaxInputSide
+
     private var consecutiveNoFaceFrames = 0
     private var lastProcessedElapsedMs = 0L
     private var liveFps = 0.0
@@ -92,7 +106,7 @@ class FaceRecognitionPipeline(
         get() = evalLogger.file.name
 
     val activeBackendLabel: String
-        get() = embedder.activeBackend.label
+        get() = embedder.activeBackendDisplay
 
     fun currentThermal(): ThermalProfile = thermalGovernor.current()
 
@@ -144,6 +158,7 @@ class FaceRecognitionPipeline(
             tracks.clear()
         }
         enrollSpoofSmoother.reset()
+        activeLiveness.onNoFace()
         historyThrottle.reset()
         consecutiveNoFaceFrames = 0
         lastEmbedMs = 0.0
@@ -182,10 +197,18 @@ class FaceRecognitionPipeline(
     ): PipelineFrameOutput? {
         if (isReleased.get()) return null
 
-        // Chuyển CPU <-> GPU/NNAPI trực tiếp trên luồng nền
-        if (settings.useGpuBackend != appliedUseGpu) {
+        // Cập nhật độ phân giải YuNet (320px Mượt <-> 416px Tầm xa) tức thì
+        val wantInputSide = settings.yunetMaxInputSide
+        if (wantInputSide != appliedMaxInputSide) {
+            appliedMaxInputSide = wantInputSide
+            detector.setMaxInputSide(wantInputSide)
+        }
+
+        // Chuyển CPU <-> GPU/NNAPI hoặc FP32 <-> INT8 trực tiếp trên luồng nền
+        if (settings.useGpuBackend != appliedUseGpu || settings.useInt8SFace != appliedUseInt8) {
             appliedUseGpu = settings.useGpuBackend
-            embedder.switchMode(settings.useGpuBackend)
+            appliedUseInt8 = settings.useInt8SFace
+            embedder.switchMode(settings.useGpuBackend, settings.useInt8SFace)
             synchronized(tracks) {
                 for (t in tracks) t.framesSinceLastEmbed = Int.MAX_VALUE
             }
@@ -228,12 +251,19 @@ class FaceRecognitionPipeline(
                     consecutiveNoFaceFrames++
                     if (consecutiveNoFaceFrames >= 3) {
                         tracks.clear()
+                        activeLiveness.onNoFace()
                         historyThrottle.onNoFace()
                         lastPrimaryEmbedding = null
                         lastEmbedMs = 0.0
                     }
                 } else {
                     consecutiveNoFaceFrames = 0
+                    val activeStatus = if (settings.activeLivenessEnabled) {
+                        activeLiveness.evaluate(faces[0].landmarks)
+                    } else {
+                        ActiveLivenessStatus(isPassed = true)
+                    }
+                    val activeBlocked = settings.activeLivenessEnabled && !activeStatus.isPassed
                     val activeSlots = assignTracksByIoU(faces.take(maxFaces))
                     val candidateLogByKey = LinkedHashMap<String, RecognitionLogEntity>()
 
@@ -431,17 +461,37 @@ class FaceRecognitionPipeline(
                         )
 
                         if (idx == 0) {
-                            primaryMatch = slotMatch
-                            primarySpoof = slotSpoof
-                            primaryQualityBadge = slot.qualityBadge
-                            primaryQualityHint = slot.qualityHint
+                            if (activeBlocked && !isSlotSpoof) {
+                                primaryMatch = null
+                                primarySpoof = slotSpoof
+                                primaryQualityBadge = activeStatus.badge
+                                primaryQualityHint = activeStatus.hint
+                            } else {
+                                primaryMatch = slotMatch
+                                primarySpoof = slotSpoof
+                                primaryQualityBadge = slot.qualityBadge
+                                primaryQualityHint = slot.qualityHint
+                            }
                         }
                     }
 
-                    // Chỉ lưu lịch sử cho các ID/Spoof VỪA chuyển từ No face sang khớp >= T (bỏ qua chuyển Unknown -> khớp)
-                    val newlyTriggeredKeys = historyThrottle.onMatchedKeys(candidateLogByKey.keys, nowWallMs)
+                    // Nếu đang chờ Xác thực chủ động (Active Liveness), chỉ cho phép ghi cảnh báo Giả mạo, chưa ghi ĐÃ KHỚP
+                    val eligibleKeys = if (activeBlocked) {
+                        candidateLogByKey.keys.filter { it.startsWith("SPOOF:") }.toSet()
+                    } else {
+                        candidateLogByKey.keys
+                    }
+                    val newlyTriggeredKeys = historyThrottle.onMatchedKeys(eligibleKeys, nowWallMs)
                     for (key in newlyTriggeredKeys) {
                         candidateLogByKey[key]?.let { newLogs.add(it) }
+                    }
+
+                    if (settings.feedbackEnabled && newLogs.isNotEmpty()) {
+                        if (newLogs.any { it.isSpoof }) {
+                            feedbackManager.playSpoofAlert()
+                        } else if (newLogs.any { it.isMatch }) {
+                            feedbackManager.playMatchSuccess()
+                        }
                     }
 
                     // Loại bỏ các track cũ không còn xuất hiện sau 3 frame
@@ -465,7 +515,7 @@ class FaceRecognitionPipeline(
                 spoofResult = primarySpoof,
                 livenessEnabled = effectiveLivenessEnabled,
                 embedMs = lastEmbedMs,
-                backendLabel = embedder.activeBackend.label,
+                backendLabel = embedder.activeBackendDisplay,
                 matchResult = primaryMatch,
                 qualityBadge = primaryQualityBadge,
                 tempC = thermal.batteryTempC,
@@ -486,7 +536,7 @@ class FaceRecognitionPipeline(
                 fps = liveFps,
                 batteryTempC = thermal.batteryTempC,
                 thermalDisplayLabel = thermal.displayLabel,
-                activeBackendLabel = embedder.activeBackend.label,
+                activeBackendLabel = embedder.activeBackendDisplay,
                 minFrameIntervalMs = thermal.minFrameIntervalMs,
                 isEnrollActive = false,
                 enrollUiState = null,
@@ -606,7 +656,7 @@ class FaceRecognitionPipeline(
             fps = liveFps,
             batteryTempC = thermal.batteryTempC,
             thermalDisplayLabel = thermal.displayLabel,
-            activeBackendLabel = embedder.activeBackend.label,
+            activeBackendLabel = embedder.activeBackendDisplay,
             minFrameIntervalMs = thermal.minFrameIntervalMs,
             isEnrollActive = lastEnrollUiState.isActive,
             enrollUiState = lastEnrollUiState,
@@ -670,6 +720,7 @@ class FaceRecognitionPipeline(
 
     fun release() {
         if (!isReleased.compareAndSet(false, true)) return
+        feedbackManager.release()
         evalLogger.close()
         qualityEvaluator.release()
         spoofDetector.release()

@@ -13,13 +13,14 @@
 - **Phát hiện đa khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN` (`maxInputSide = 416`, sắp xếp khuôn mặt lớn nhất lên đầu), hỗ trợ **nhận diện đồng thời 1–3 người trong cùng khung hình** kèm nhãn tên + điểm cosine trực tiếp trên từng khung mặt.
 - **Lọc chất lượng & chống nháy (`MatchQualityGate` + `MatchTemporalSmoother`):** Chặn mặt quá xa (`minFaceWidthPx` tùy chỉnh) hoặc `score` thấp trước khi chạy SFace; yêu cầu `2/3` frame cùng ID cho điểm sát ngưỡng `[T, T+0.10)`, xác nhận ngay khi điểm cao `>= T+0.10`, kèm hysteresis chống nháy về `Unknown`.
 - **Chống giả mạo thụ động (`MiniFASNetV2 + V1SE`):** Kết hợp 2 mô hình ONNX (`2.7_80x80_MiniFASNetV2.onnx`, `scale=2.7` và `4_0_0_80x80_MiniFASNetV1SE.onnx`, `scale=4.0`) + làm mượt 3 frame (`2/3` vote) + cache nhịp 2–3 frame khi mặt đứng yên. Chặn ảnh in / màn hình, bỏ qua SFace để giảm tải CPU và chặn đăng ký giả mạo.
-- **Trích xuất embedding (`SFace` + ONNX Runtime `1.32.0`):** `face_recognition_sface_2021dec.onnx` dùng OpenCV `alignCrop` (5 landmarks) + suy luận qua **ONNX Runtime Android (`ORT-XNNPACK` mặc định)**, có nút chuyển trực tiếp **CPU ↔ GPU/NNAPI (FP16)** và fallback an toàn về `OpenCV-CPU`.
-- **Đăng ký 5 góc tự động + Danh bạ có ảnh đại diện + Lịch sử điểm danh (`Room DB v2`):**
-  - Đăng ký thông minh 5 góc (`Thẳng · Trái · Phải · Ngẩng · Cúi`) tự động bắt khung theo độ nét (Laplacian), độ sáng, góc quay 5 landmarks và kiểm tra đa dạng mẫu; tự cắt **ảnh đại diện 96×96 JPEG** lưu vào Room DB (`MIGRATION_1_2`).
-  - **Lịch sử nhận diện / Điểm danh** cục bộ (`recognition_logs`, chống ghi trùng 5 giây) kèm nút **Xuất CSV** (`attendance_history.csv`).
-- **Cài đặt trực tiếp trên app (`AppSettingsStore`):** Chỉnh và lưu ngay ngưỡng `T` (`0.45–0.80`), `M` (`0.00–0.15`), bề rộng mặt tối thiểu (`30–140 px`), số mặt nhận diện (`1–3`), Liveness và CPU/GPU.
+- **Trích xuất embedding (`SFace` FP32 & INT8 + ONNX Runtime `1.32.0`):** `face_recognition_sface_2021dec.onnx` (`38.7 MB`) và bản lượng tử hóa **`face_recognition_sface_2021dec_int8.onnx` (`9.9 MB`, cosine `0.953` so với FP32)** dùng OpenCV `alignCrop` + suy luận qua **ONNX Runtime Android (`ORT-XNNPACK` mặc định)**, chuyển trực tiếp **FP32 ↔ INT8** và **CPU ↔ GPU/NNAPI (FP16)**.
+- **Xác thực chủ động (*Active Liveness*) & Chống giả mạo thụ động:** Kết hợp `MiniFASNetV2+V1SE` với tùy chọn **Xác thực chủ động** (yêu cầu ngẫu nhiên 1 động tác *quay trái / quay phải / ngẩng lên* bằng 5 landmarks YuNet) và xoay dựng thẳng khung hình bằng `OrientationEventListener` khi quay ngang điện thoại.
+- **Đăng ký 5 góc tự động, `+Mẫu`, Ảnh đại diện, Sao lưu JSON & Lịch sử điểm danh (`Room DB v2`):**
+  - Đăng ký thông minh 5 góc tự động bắt khung; nút **`+Mẫu`** gộp thêm mẫu cho hồ sơ có sẵn; tự cắt **ảnh đại diện 96×96 JPEG**; **Sao lưu / Khôi phục `.json`** offline và thanh tìm kiếm trong Danh bạ.
+  - **Lịch sử nhận diện / Điểm danh** (`recognition_logs`, chỉ ghi khi chuyển từ `No face → khớp >= T` hoặc `Giả mạo`), tìm kiếm/lọc theo trạng thái, **Xuất CSV** (`attendance_history.csv`) và phản hồi **âm thanh bíp + rung**.
+- **Cài đặt trực tiếp trên app (`AppSettingsStore`):** Chỉnh và lưu ngay ngưỡng `T` (`0.45–0.80`), `M` (`0.00–0.15`), bề rộng mặt tối thiểu (`30–140 px`), chế độ YuNet **`Mượt (320px)` / `Tầm xa (416px)`**, số mặt (`1–3`), `SFace INT8`, Liveness thụ động/chủ động, âm thanh/rung và CPU/GPU.
 - **Điều tiết nhiệt đa thiết bị (`ThermalGovernor`) & Log Terminal (`FaceMetrics`):** Đọc `BatteryManager` trên điện thoại và tự fallback sang `/sys/class/thermal/thermal_zone*` (SoC) trên thiết bị không pin như `XVN`; in trực tiếp toàn bộ chỉ số ra terminal PC qua [watch_metrics.py](scripts/watch_metrics.py).
-- **Tối ưu R8 / ProGuard bản Release:** Giảm dung lượng `app-release.apk` từ **`335.37 MB` → `139.85 MB` (`-58.3%`)** với keep rules tối thiểu cho OpenCV & ONNX Runtime.
+- **Tối ưu R8 / ProGuard bản Release:** Giảm dung lượng `app-release.apk` từ **`335.37 MB` → `146.62 MB` (`-56.3%`, đã gồm đủ cả 5 file ONNX gồm SFace INT8)** với keep rules tối thiểu cho OpenCV & ONNX Runtime.
 
 ### Luồng xử lý (Pipeline hợp nhất — `FaceRecognitionPipeline.kt`)
 
@@ -56,13 +57,14 @@ Hai file mô hình nằm tại `app/src/main/assets/`:
 | :--- | :---: | :--- | :---: |
 | `face_detection_yunet_2023mar.onnx` | `232,589` bytes | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | MIT |
 | `face_recognition_sface_2021dec.onnx` | `38,696,353` bytes | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+| `face_recognition_sface_2021dec_int8.onnx` | `9,896,933` bytes | `2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a` | Apache-2.0 |
 | `2.7_80x80_MiniFASNetV2.onnx` | `1,744,126` bytes | `0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8` | Apache-2.0 |
 | `4_0_0_80x80_MiniFASNetV1SE.onnx` | `1,743,294` bytes | `a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e` | Apache-2.0 |
 
 Kiểm tra nhanh trên Windows PowerShell:
 
 ```powershell
-Get-FileHash app/src/main/assets/face_detection_yunet_2023mar.onnx, app/src/main/assets/face_recognition_sface_2021dec.onnx -Algorithm SHA256
+Get-FileHash app/src/main/assets/*.onnx -Algorithm SHA256
 ```
 
 ---

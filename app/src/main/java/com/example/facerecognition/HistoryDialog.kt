@@ -120,10 +120,27 @@ fun HistoryDialog(
 ) {
     val context = LocalContext.current
     var exportStatus by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf("ALL") } // ALL | MATCH | SPOOF
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss · dd/MM", Locale.getDefault()) }
 
     val matchCount = logs.count { it.isMatch && !it.isSpoof }
     val spoofCount = logs.count { it.isSpoof }
+    val filteredLogs = remember(logs, searchQuery, filterMode) {
+        val q = searchQuery.trim().lowercase()
+        logs.filter { item ->
+            val passFilter = when (filterMode) {
+                "MATCH" -> item.isMatch && !item.isSpoof
+                "SPOOF" -> item.isSpoof
+                else -> true
+            }
+            val passSearch = q.isEmpty() ||
+                item.personName.lowercase().contains(q) ||
+                item.spoofLabel.lowercase().contains(q) ||
+                item.sourceMode.lowercase().contains(q)
+            passFilter && passSearch
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -152,7 +169,7 @@ fun HistoryDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Tự ghi on-device khi khớp hoặc phát hiện giả mạo",
+                            text = "Chỉ ghi khi chuyển từ No face sang khớp >= T hoặc Giả mạo",
                             color = Color(0xFF94A3B8),
                             fontSize = 11.5.sp,
                         )
@@ -169,57 +186,88 @@ fun HistoryDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Thanh thống kê nhanh
+                // Thanh lọc kiêm thống kê nhanh (chạm để lọc Tất cả / Đã khớp / Giả mạo)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HistoryStatChip(
-                        label = "Tổng",
-                        value = "${logs.size}",
+                        label = "Tất cả",
+                        value = logs.size.toString(),
                         accent = Color(0xFF38BDF8),
+                        selected = filterMode == "ALL",
+                        onClick = { filterMode = "ALL" },
                         modifier = Modifier.weight(1f),
                     )
                     HistoryStatChip(
                         label = "Đã khớp",
-                        value = "$matchCount",
+                        value = matchCount.toString(),
                         accent = Color(0xFF10B981),
+                        selected = filterMode == "MATCH",
+                        onClick = { filterMode = "MATCH" },
                         modifier = Modifier.weight(1f),
                     )
                     HistoryStatChip(
                         label = "Giả mạo",
-                        value = "$spoofCount",
+                        value = spoofCount.toString(),
                         accent = Color(0xFFEF4444),
+                        selected = filterMode == "SPOOF",
+                        onClick = { filterMode = "SPOOF" },
                         modifier = Modifier.weight(1f),
                     )
                 }
 
+                if (logs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text("Tìm theo tên, nguồn (CAMERA/VIDEO)...", color = Color(0xFF64748B), fontSize = 12.5.sp)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = Color(0xFF38BDF8),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 12.dp),
+                    modifier = Modifier.padding(vertical = 10.dp),
                     color = Color.White.copy(alpha = 0.10f),
                 )
 
-                if (logs.isEmpty()) {
+                if (filteredLogs.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = Color(0xFF1E293B).copy(alpha = 0.7f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Chưa có lượt nhận diện nào được ghi nhận.",
+                            text = if (logs.isEmpty()) {
+                                "Chưa có lượt nhận diện nào được ghi nhận."
+                            } else {
+                                "Không có dòng nào khớp bộ lọc hiện tại."
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 16.dp),
+                            modifier = Modifier.padding(vertical = 22.dp, horizontal = 16.dp),
                         )
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp),
+                            .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(logs, key = { it.id }) { item ->
+                        items(filteredLogs, key = { it.id }) { item ->
                             val dotColor = when {
                                 item.isSpoof -> Color(0xFFEF4444)
                                 item.isMatch -> Color(0xFF10B981)
@@ -305,7 +353,7 @@ fun HistoryDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (logs.isNotEmpty()) {
+                    if (filteredLogs.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = Color(0xFF10B981).copy(alpha = 0.20f),
@@ -314,8 +362,8 @@ fun HistoryDialog(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
-                                    val file = exportRecognitionHistoryCsv(context, logs)
-                                    exportStatus = "Đã xuất ${logs.size} dòng ra ${file.name}"
+                                    val file = exportRecognitionHistoryCsv(context, filteredLogs)
+                                    exportStatus = "Đã xuất ${filteredLogs.size} dòng ra ${file.name}"
                                 },
                         ) {
                             Text(
@@ -350,13 +398,20 @@ private fun HistoryStatChip(
     label: String,
     value: String,
     accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        color = accent.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        color = accent.copy(alpha = if (selected) 0.26f else 0.10f),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = accent.copy(alpha = if (selected) 0.90f else 0.30f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -373,7 +428,7 @@ private fun HistoryStatChip(
                 text = label,
                 color = accent,
                 fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             )
         }
     }

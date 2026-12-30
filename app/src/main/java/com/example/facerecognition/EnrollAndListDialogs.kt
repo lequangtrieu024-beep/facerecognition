@@ -1,6 +1,8 @@
 package com.example.facerecognition
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -9,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -158,9 +161,46 @@ fun PersonListDialog(
     persons: List<PersonEntity>,
     onRename: (Long, String) -> Unit,
     onDelete: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onAddSamples: ((PersonEntity) -> Unit)? = null,
+    onImportPersons: ((List<PersonEntity>) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     var editingPerson by remember { mutableStateOf<PersonEntity?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+
+    val filteredPersons = remember(persons, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) persons else persons.filter { it.name.lowercase().contains(q) }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            backupStatus = runCatching {
+                val count = GalleryBackupManager.writeBackupToUri(context, uri, persons)
+                "Đã sao lưu $count hồ sơ ra tệp JSON."
+            }.getOrElse { e -> "Lỗi sao lưu: ${e.message}" }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && onImportPersons != null) {
+            backupStatus = runCatching {
+                val imported = GalleryBackupManager.readBackupFromUri(context, uri)
+                if (imported.isEmpty()) {
+                    "Tệp không có hồ sơ khuôn mặt hợp lệ."
+                } else {
+                    onImportPersons(imported)
+                    "Đã khôi phục ${imported.size} hồ sơ từ JSON."
+                }
+            }.getOrElse { e -> "Lỗi khôi phục: ${e.message}" }
+        }
+    }
 
     val avatarColors = remember {
         listOf(
@@ -181,7 +221,7 @@ fun PersonListDialog(
             shadowElevation = 16.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(modifier = Modifier.padding(18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,9 +255,30 @@ fun PersonListDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                if (persons.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text("Tìm tên trong danh bạ...", color = Color(0xFF64748B), fontSize = 12.5.sp)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DialogAccentCyan,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = DialogAccentCyan,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
-                if (persons.isEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (filteredPersons.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = DialogCardColor.copy(alpha = 0.7f),
@@ -225,7 +286,7 @@ fun PersonListDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 28.dp, horizontal = 16.dp),
+                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             FaceBadgeIcon(
@@ -234,7 +295,11 @@ fun PersonListDialog(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Chưa có khuôn mặt nào trong cơ sở dữ liệu.",
+                                text = if (persons.isEmpty()) {
+                                    "Chưa có khuôn mặt nào trong cơ sở dữ liệu."
+                                } else {
+                                    "Không tìm thấy hồ sơ khớp \"$searchQuery\"."
+                                },
                                 color = Color(0xFF94A3B8),
                                 fontSize = 13.sp
                             )
@@ -244,10 +309,10 @@ fun PersonListDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp),
+                            .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(persons, key = { it.id }) { person ->
+                        items(filteredPersons, key = { it.id }) { person ->
                             val initial = person.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
                             val avatarColor = avatarColors[(person.id % avatarColors.size).toInt().coerceAtLeast(0)]
 
@@ -320,9 +385,27 @@ fun PersonListDialog(
                                     Spacer(modifier = Modifier.width(8.dp))
 
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (onAddSamples != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color(0xFF10B981).copy(alpha = 0.18f),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onAddSamples(person) }
+                                            ) {
+                                                Text(
+                                                    text = "+Mẫu",
+                                                    color = Color(0xFF6EE7B7),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = DialogAccentBlue.copy(alpha = 0.16f),
@@ -333,9 +416,9 @@ fun PersonListDialog(
                                             Text(
                                                 text = "Sửa",
                                                 color = DialogAccentCyan,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                                             )
                                         }
 
@@ -349,9 +432,9 @@ fun PersonListDialog(
                                             Text(
                                                 text = "Xóa",
                                                 color = Color(0xFFFCA5A5),
-                                                fontSize = 12.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                                             )
                                         }
                                     }
@@ -361,12 +444,61 @@ fun PersonListDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                if (backupStatus != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = backupStatus!!,
+                        color = Color(0xFF86EFAC),
+                        fontSize = 11.5.sp,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (persons.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { exportLauncher.launch("face_gallery_backup.json") },
+                            ) {
+                                Text(
+                                    text = "Sao lưu",
+                                    color = Color(0xFFA7F3D0),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                        if (onImportPersons != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF2563EB).copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            ) {
+                                Text(
+                                    text = "Khôi phục",
+                                    color = Color(0xFFBAE6FD),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(12.dp),

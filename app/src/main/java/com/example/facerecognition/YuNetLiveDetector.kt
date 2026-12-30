@@ -67,11 +67,12 @@ class YuNetLiveDetector(
     scoreThreshold: Float = 0.65f,
     nmsThreshold: Float = 0.3f,
     topK: Int = 5000,
-    private val maxInputSide: Int = 416,
+    maxInputSide: Int = 416,
     private val maxTrackedRows: Int = 3,
 ) {
     private val lock = Any()
     private var isReleased = false
+    private var maxInputSide: Int = maxInputSide.coerceIn(240, 640)
     private val detector: FaceDetectorYN
     private val bgrMat = Mat()
     private val resizedBgrMat = Mat()
@@ -89,6 +90,10 @@ class YuNetLiveDetector(
             nmsThreshold,
             topK
         )
+    }
+
+    fun setMaxInputSide(newMaxInputSide: Int) = synchronized(lock) {
+        maxInputSide = newMaxInputSide.coerceIn(240, 640)
     }
 
     fun detect(rgbaMat: Mat): DetectResult = synchronized(lock) {

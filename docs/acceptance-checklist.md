@@ -30,8 +30,8 @@
 - [x] **ONNX Runtime Android `1.32.0` (MIT) & Đo đối chiếu CPU vs GPU/NNAPI:** Tích hợp `ORT-XNNPACK` (mặc định) và nút chuyển trực tiếp `ORT-NNAPI-FP16`; đo đối chiếu trên OPPO CPH2325 (`docs/eval/gpu-ort-benchmark.md`).
 - [x] **Cài đặt trực tiếp trên app (`SettingsDialog`) & Lịch sử điểm danh (`HistoryDialog`):** Chỉnh ngưỡng `T/M`, khoảng cách tối thiểu, số mặt (`1–3`), Liveness, CPU/GPU lưu qua `SharedPreferences`; tự ghi lịch sử khớp/giả mạo vào bảng `recognition_logs` và xuất `attendance_history.csv`.
 - [x] **Hỗ trợ thiết bị 0 camera (`XVN`), `Chọn Video`, `Mẫu từ ảnh`, `Cam PC` (`adb reverse`) & Log Terminal:** Kèm `scripts/pc_webcam_bridge.py`, `scripts/watch_metrics.py`, và đo nhiệt SoC qua `/sys/class/thermal/thermal_zone*` (đã xác minh trực tiếp trên XVN: `57.4°C SoC COOL`, `TOTAL PSS 172.8 MB`).
-- [x] **Tái cấu trúc kiến trúc (`FaceRecognitionPipeline.kt`) & Tối ưu R8/ProGuard:** Gộp pipeline dùng chung cho cả 3 chế độ; bật `isMinifyEnabled = true`, `isShrinkResources = true`, giữ ARM ABI trên bản release → giảm `app-release.apk` từ **`335.37 MB` → `139.85 MB` (`-58.3%`)** và chạy không crash trên XVN.
-- [x] **Kiểm tra vệ sinh mã nguồn & Unit Test:** `0` lỗi IDE, `0` dòng `TODO`/`FIXME`; **21/21 unit tests PASS** (`FaceMatcherTest`, `EnrollmentControllerTest`, `MiniFASNetSpoofDetectorTest`, `ExampleUnitTest`).
+- [x] **Tái cấu trúc kiến trúc (`FaceRecognitionPipeline.kt`) & Tối ưu R8/ProGuard:** Gộp pipeline dùng chung cho cả 3 chế độ; xử lý xoay ngang `OrientationEventListener` + quy đổi ngược bbox; hỗ trợ chuyển live **SFace FP32 ↔ INT8 (`9.9 MB`, cosine `0.953` vs FP32)**, **Active Liveness** (quay đầu ngẫu nhiên), **`+Mẫu`** bổ sung, **Sao lưu/Khôi phục JSON**, **tìm kiếm/lọc**, **âm thanh & rung**, và chọn **`320px/416px`**. Bật R8 (`isMinifyEnabled`, `isShrinkResources`, ARM ABI trên release) → `app-release.apk` còn **`146.62 MB`** (đã gồm đủ cả 5 file ONNX).
+- [x] **Kiểm tra vệ sinh mã nguồn & Unit Test:** `0` lỗi IDE, `0` dòng `TODO`/`FIXME`; **24/24 unit tests PASS** (`FaceMatcherTest`: 12, `MiniFASNetSpoofDetectorTest`: 5, `EnrollmentControllerTest`: 4, `ExampleUnitTest`: 1).
 
 ---
 

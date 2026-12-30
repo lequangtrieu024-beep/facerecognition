@@ -245,4 +245,59 @@ class FaceMatcherTest {
         // Khi Auto-Rotate BẬT (displayRotation == deviceRotation) => 0 bước xoay
         assertEquals(0, OrientationRotationHelper.computeUprightCwSteps(displayRotation = 1, deviceRotation = 1))
     }
+
+    @Test
+    fun activeLivenessController_requiresChallengePoseAndResetsOnNoFace() {
+        val controller = ActiveLivenessController(holdFramesRequired = 2, random = kotlin.random.Random(1))
+        // Baseline chính diện (mắt ngang ở y=100, mũi giữa x=150 y=150, miệng y=200 -> yaw≈0, pitch=0.50)
+        val frontal = FaceLandmarks(100f, 100f, 200f, 100f, 150f, 150f, 120f, 200f, 180f, 200f)
+        val s1 = controller.evaluate(frontal)
+        assertFalse(s1.isPassed)
+        assertEquals("XÁC THỰC", s1.badge)
+        val challenge = s1.challenge!!
+
+        // Giữ nguyên mặt đứng yên -> chưa vượt qua thử thách
+        assertFalse(controller.evaluate(frontal).isPassed)
+
+        // Tạo tư thế thỏa mãn đúng thử thách ngẫu nhiên đã chọn
+        val targetLm = when (challenge) {
+            ActiveChallengeType.TURN_LEFT -> FaceLandmarks(100f, 100f, 200f, 100f, 120f, 150f, 120f, 200f, 180f, 200f)
+            ActiveChallengeType.TURN_RIGHT -> FaceLandmarks(100f, 100f, 200f, 100f, 180f, 150f, 120f, 200f, 180f, 200f)
+            ActiveChallengeType.LOOK_UP -> FaceLandmarks(100f, 100f, 200f, 100f, 150f, 132f, 120f, 200f, 180f, 200f)
+        }
+        // Frame 1 đúng tư thế -> mới 1/2
+        assertFalse(controller.evaluate(targetLm).isPassed)
+        // Frame 2 giữ đúng tư thế -> VƯỢT QUA
+        assertTrue(controller.evaluate(targetLm).isPassed)
+        // Các frame tiếp theo vẫn giữ trạng thái đã vượt qua
+        assertTrue(controller.evaluate(frontal).isPassed)
+
+        // Sau khi No face -> phải yêu cầu xác thực lại
+        controller.onNoFace()
+        assertFalse(controller.evaluate(frontal).isPassed)
+    }
+
+    @Test
+    fun galleryBackupManager_mergeNewSamples_appendsDistinctAndSkipsDuplicates() {
+        val v1 = FloatArray(EmbeddingConverter.EMBEDDING_DIM) { if (it == 0) 1f else 0f }
+        val v2 = FloatArray(EmbeddingConverter.EMBEDDING_DIM) { if (it == 1) 1f else 0f }
+        val existing = PersonEntity(
+            id = 7L,
+            name = "An",
+            embedding = EmbeddingConverter.toByteArrayList(listOf(v1)),
+            sampleCount = 1,
+            avatarJpeg = null,
+        )
+        val merged = GalleryBackupManager.mergeNewSamples(
+            existing = existing,
+            newSamples = listOf(v1.copyOf(), v2),
+            newAvatarJpeg = byteArrayOf(1, 2, 3),
+        )
+        // v1 trùng sát (>0.995) bị bỏ qua, v2 khác biệt được gộp -> tổng 2 mẫu + cập nhật avatar mới
+        assertEquals(2, merged.sampleCount)
+        assertEquals(2, EmbeddingConverter.toTemplates(merged.embedding).size)
+        assertEquals(3, merged.avatarJpeg?.size)
+        assertEquals(320, AppSettings(fastDetectMode = true).yunetMaxInputSide)
+        assertEquals(416, AppSettings(fastDetectMode = false).yunetMaxInputSide)
+    }
 }

@@ -620,22 +620,22 @@ def build_presentation():
     add_card(s10_up, Inches(0.55), Inches(1.32), Inches(6.05), Inches(5.55), fill_color=WHITE, border_color=BLUE)
     add_section_title(s10_up, Inches(0.8), Inches(1.52), Inches(5.55), "AI, An toàn & Trải nghiệm Ứng dụng", BLUE, 15.5)
     add_bullets(s10_up, Inches(0.8), Inches(1.98), Inches(5.55), Inches(4.7), [
-        ("Chống giả mạo thụ động (MiniFASNetV2 + V1SE)", "Kết hợp 2 góc crop (2.7× và 4.0×) + làm mượt 3 frame + cache 2–3 frame; chặn ảnh in/màn hình và chặn đăng ký giả."),
-        ("Đăng ký 5 góc tự động + Ảnh đại diện 96×96", "Lọc mờ (Laplacian), độ sáng, ước lượng yaw/pitch từ 5 landmarks, chống trùng mẫu (cosine ≤ 0.97) và lưu avatar Room DB v2."),
-        ("Nhận diện đa mặt (1–3 người) + Chống nháy", "Gắn nhãn tên + điểm cosine trên từng khung mặt; MatchQualityGate lọc mặt xa + MatchTemporalSmoother 2/3 frame có hysteresis."),
-        ("Cài đặt trực tiếp & Lịch sử điểm danh CSV", "Chỉnh ngưỡng T/M, khoảng cách, số mặt, Liveness, CPU/GPU ngay trên UI; lưu lịch sử Room DB + xuất attendance_history.csv."),
-        ("Đa nguồn & Thiết bị 0 camera (XVN)", "Hỗ trợ CameraX (trước/sau), Chọn Video, Mẫu từ ảnh, Cam PC (adb reverse 127.0.0.1:8080), đo nhiệt SoC sysfs & log terminal."),
-    ], font_size=11.3, space_after=8)
+        ("Chống giả mạo Thụ động + Chủ động", "MiniFASNetV2+V1SE (2.7× & 4.0×, cache 2–3 frame) + tùy chọn Active Liveness (quay trái/phải/ngẩng lên qua 5 landmarks YuNet)."),
+        ("Đăng ký 5 góc + Cập nhật +Mẫu + Backup JSON", "Lọc mờ/sáng/yaw/pitch, tự cắt ảnh đại diện 96×96, nút +Mẫu gộp thêm vector cho hồ sơ cũ và Sao lưu/Khôi phục JSON ngoại tuyến."),
+        ("Đa mặt (1–3 người) + Xoay ngang ổn định", "Gắn nhãn tên + cosine dưới từng khung mặt; OrientationEventListener dựng thẳng mặt khi quay ngang + quy đổi ngược bbox."),
+        ("Cài đặt toàn diện & Lịch sử No face → > T", "Chỉnh T/M, khoảng cách, 320/416px, SFace INT8, âm thanh/rung ngay trên UI; tìm kiếm/lọc & xuất attendance_history.csv."),
+        ("Đa nguồn & Thiết bị 0 camera (XVN)", "CameraX (trước/sau), Chọn Video, Mẫu từ ảnh, Cam PC (adb reverse 127.0.0.1:8080), đo nhiệt SoC sysfs & log terminal."),
+    ], font_size=11.1, space_after=7)
 
     add_card(s10_up, Inches(6.83), Inches(1.32), Inches(5.95), Inches(5.55), fill_color=BLUE_BG, border_color=SKY)
-    add_section_title(s10_up, Inches(7.08), Inches(1.52), Inches(5.45), "Số đo Thực tế sau Nâng cấp (Kiến trúc & R8)", NAVY, 15.5)
+    add_section_title(s10_up, Inches(7.08), Inches(1.52), Inches(5.45), "Số đo Thực tế sau Nâng cấp (INT8, R8 & XVN)", NAVY, 15.5)
     add_bullets(s10_up, Inches(7.08), Inches(1.98), Inches(5.45), Inches(4.7), [
         ("Kiến trúc FaceRecognitionPipeline hợp nhất", "Gộp pipeline dùng chung cho Camera / Video / Cam PC (~500 dòng trùng lặp được loại bỏ), khóa synchronized an toàn tài nguyên native."),
-        ("ONNX Runtime 1.32.0 (CPU XNNPACK vs NNAPI)", "Trên OPPO MT6765G: ORT-XNNPACK p95 = 128.6 ms (khớp OpenCV cosine 1.000000), nhanh hơn 16× so với PowerVR NNAPI (1.899,8 ms)."),
-        ("Tối ưu R8 / ProGuard + ARM ABI (Release)", "Dung lượng app-release.apk giảm từ 335.37 MB → 139.85 MB (-58.3%), giữ đủ x86_64 trên debug cho Emulator."),
-        ("Xác minh Release trên XVN (Android 15)", "Chạy ổn định không crash dưới R8: OpenCV + ORT-XNNPACK + 2 model MiniFASNet + Room DB v2; nhiệt 57.4°C (SoC COOL), RAM 172.8 MB."),
-        ("Chất lượng kiểm thử", "21/21 unit tests PASS (FaceMatcher, QualityGate, TemporalSmoother, SmartEnroll, MiniFASNet, Settings, HistoryThrottle)."),
-    ], font_size=11.3, space_after=8)
+        ("SFace FP32 vs INT8 + ONNX Runtime 1.32.0", "Bản SFace INT8 (OpenCV Zoo) chỉ 9.90 MB (nhẹ hơn 3.9× so với FP32 38.70 MB, cosine 0.9534 vs FP32); chuyển trực tiếp trong Cài đặt."),
+        ("Tối ưu R8 / ProGuard + ARM ABI (Release)", "Dung lượng app-release.apk giảm từ 335.37 MB → 146.62 MB (-56.3%, đã gồm đủ 5 file ONNX kể cả INT8); debug giữ x86_64 cho AVD."),
+        ("Xác minh Release trên XVN (Android 15)", "Chạy ổn định 0 crash dưới R8: OpenCV + ORT-XNNPACK + MiniFASNetV2+V1SE + Room DB v2; nhiệt 57.4°C (SoC COOL), RAM 172.8 MB."),
+        ("Chất lượng kiểm thử tự động", "24/24 unit tests PASS (FaceMatcher, QualityGate, TemporalSmoother, Orientation, ActiveLiveness, BackupMerge, SmartEnroll, FAS)."),
+    ], font_size=11.1, space_after=7)
 
     # ------------------------------------------------------------------
     # SLIDE 11: LIMITATIONS, ROADMAP & DEMO

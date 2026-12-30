@@ -30,10 +30,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,17 +44,24 @@ import kotlin.math.roundToInt
 
 /**
  * Cấu hình nhận diện lưu bền vững bằng SharedPreferences.
- * Cho phép tinh chỉnh trực tiếp ngưỡng T/M, khoảng cách tối thiểu, Liveness, GPU và số mặt nhận diện
- * ngay trên giao diện app mà không cần build lại.
+ * Cho phép tinh chỉnh trực tiếp ngưỡng T/M, khoảng cách tối thiểu, chế độ YuNet 320/416px,
+ * SFace FP32/INT8, Liveness thụ động/chủ động, GPU và phản hồi âm thanh/rung ngay trên app.
  */
 data class AppSettings(
     val thresholdT: Float = DEFAULT_THRESHOLD_T,
     val marginM: Float = DEFAULT_MARGIN_M,
     val minFaceWidthPx: Float = DEFAULT_MIN_FACE_WIDTH_PX,
     val livenessEnabled: Boolean = true,
+    val activeLivenessEnabled: Boolean = false,
     val useGpuBackend: Boolean = false,
+    val useInt8SFace: Boolean = false,
+    val fastDetectMode: Boolean = false,
+    val feedbackEnabled: Boolean = true,
     val maxRecognizedFaces: Int = DEFAULT_MAX_FACES,
 ) {
+    val yunetMaxInputSide: Int
+        get() = if (fastDetectMode) FAST_DETECT_SIDE else FAR_DETECT_SIDE
+
     fun toMatchConfig(): MatchConfig = MatchConfig(
         thresholdT = thresholdT,
         marginM = marginM,
@@ -64,6 +73,8 @@ data class AppSettings(
         const val DEFAULT_MARGIN_M = 0.05f
         const val DEFAULT_MIN_FACE_WIDTH_PX = MatchQualityGate.DEFAULT_MIN_FACE_WIDTH_PX
         const val DEFAULT_MAX_FACES = 3
+        const val FAST_DETECT_SIDE = 320
+        const val FAR_DETECT_SIDE = 416
     }
 }
 
@@ -73,7 +84,11 @@ object AppSettingsStore {
     private const val KEY_MARGIN_M = "margin_m"
     private const val KEY_MIN_FACE_WIDTH = "min_face_width_px"
     private const val KEY_LIVENESS = "liveness_enabled"
+    private const val KEY_ACTIVE_LIVENESS = "active_liveness_enabled"
     private const val KEY_USE_GPU = "use_gpu_backend"
+    private const val KEY_USE_INT8 = "use_int8_sface"
+    private const val KEY_FAST_DETECT = "fast_detect_mode"
+    private const val KEY_FEEDBACK = "feedback_enabled"
     private const val KEY_MAX_FACES = "max_recognized_faces"
 
     @Volatile
@@ -116,21 +131,28 @@ object AppSettingsStore {
             marginM = prefs.getFloat(KEY_MARGIN_M, AppSettings.DEFAULT_MARGIN_M).coerceIn(0.00f, 0.15f),
             minFaceWidthPx = prefs.getFloat(KEY_MIN_FACE_WIDTH, AppSettings.DEFAULT_MIN_FACE_WIDTH_PX).coerceIn(30f, 140f),
             livenessEnabled = prefs.getBoolean(KEY_LIVENESS, true),
+            activeLivenessEnabled = prefs.getBoolean(KEY_ACTIVE_LIVENESS, false),
             useGpuBackend = prefs.getBoolean(KEY_USE_GPU, false),
+            useInt8SFace = prefs.getBoolean(KEY_USE_INT8, false),
+            fastDetectMode = prefs.getBoolean(KEY_FAST_DETECT, false),
+            feedbackEnabled = prefs.getBoolean(KEY_FEEDBACK, true),
             maxRecognizedFaces = prefs.getInt(KEY_MAX_FACES, AppSettings.DEFAULT_MAX_FACES).coerceIn(1, 3),
         )
     }
 
     private fun saveToPrefs(appContext: Context, settings: AppSettings) {
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_THRESHOLD_T, settings.thresholdT)
-            .putFloat(KEY_MARGIN_M, settings.marginM)
-            .putFloat(KEY_MIN_FACE_WIDTH, settings.minFaceWidthPx)
-            .putBoolean(KEY_LIVENESS, settings.livenessEnabled)
-            .putBoolean(KEY_USE_GPU, settings.useGpuBackend)
-            .putInt(KEY_MAX_FACES, settings.maxRecognizedFaces)
-            .apply()
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putFloat(KEY_THRESHOLD_T, settings.thresholdT)
+            putFloat(KEY_MARGIN_M, settings.marginM)
+            putFloat(KEY_MIN_FACE_WIDTH, settings.minFaceWidthPx)
+            putBoolean(KEY_LIVENESS, settings.livenessEnabled)
+            putBoolean(KEY_ACTIVE_LIVENESS, settings.activeLivenessEnabled)
+            putBoolean(KEY_USE_GPU, settings.useGpuBackend)
+            putBoolean(KEY_USE_INT8, settings.useInt8SFace)
+            putBoolean(KEY_FAST_DETECT, settings.fastDetectMode)
+            putBoolean(KEY_FEEDBACK, settings.feedbackEnabled)
+            putInt(KEY_MAX_FACES, settings.maxRecognizedFaces)
+        }
     }
 }
 
@@ -183,11 +205,10 @@ fun SettingsDialog(
                 }
 
                 HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 12.dp),
+                    modifier = Modifier.padding(vertical = 10.dp),
                     color = Color.White.copy(alpha = 0.10f),
                 )
 
-                // Ngưỡng cosine T
                 SettingSliderRow(
                     title = "Ngưỡng tương đồng (T)",
                     valueLabel = String.format(Locale.US, "%.2f", settings.thresholdT),
@@ -200,9 +221,8 @@ fun SettingsDialog(
                     },
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Margin M
                 SettingSliderRow(
                     title = "Khoảng cách top1 - top2 (M)",
                     valueLabel = String.format(Locale.US, "%.2f", settings.marginM),
@@ -215,9 +235,8 @@ fun SettingsDialog(
                     },
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Khoảng cách tối thiểu (minFaceWidthPx)
                 SettingSliderRow(
                     title = "Bề rộng mặt tối thiểu",
                     valueLabel = "${settings.minFaceWidthPx.roundToInt()} px",
@@ -230,7 +249,35 @@ fun SettingsDialog(
                     },
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Chế độ YuNet 320px (Mượt) vs 416px (Tầm xa)
+                Text(
+                    text = "Chế độ phát hiện YuNet",
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChoicePill(
+                        label = "Mượt (320px)",
+                        selected = settings.fastDetectMode,
+                        onClick = { onUpdate { it.copy(fastDetectMode = true) } },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ChoicePill(
+                        label = "Tầm xa (416px)",
+                        selected = !settings.fastDetectMode,
+                        onClick = { onUpdate { it.copy(fastDetectMode = false) } },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Số khuôn mặt nhận diện đồng thời (1..3)
                 Text(
@@ -245,48 +292,55 @@ fun SettingsDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf(1, 2, 3).forEach { count ->
-                        val selected = settings.maxRecognizedFaces == count
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) Color(0xFF2563EB).copy(alpha = 0.28f) else Color(0xFF1E293B),
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.10f),
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onUpdate { it.copy(maxRecognizedFaces = count) } },
-                        ) {
-                            Text(
-                                text = "$count mặt",
-                                color = if (selected) Color(0xFFE0F2FE) else Color(0xFFCBD5E1),
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier
-                                    .padding(vertical = 9.dp)
-                                    .fillMaxWidth(),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
-                        }
+                        ChoicePill(
+                            label = "$count mặt",
+                            selected = settings.maxRecognizedFaces == count,
+                            onClick = { onUpdate { it.copy(maxRecognizedFaces = count) } },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Bật / Tắt Anti-Spoofing
                 SettingSwitchRow(
-                    title = "Chống giả mạo (MiniFASNetV2+V1SE)",
+                    title = "SFace INT8 (nhẹ ~9.9 MB)",
+                    subtitle = "Bật để dùng bản lượng tử hóa INT8 (OpenCV Zoo); tắt để dùng bản FP32 (38.7 MB).",
+                    checked = settings.useInt8SFace,
+                    onCheckedChange = { enabled -> onUpdate { it.copy(useInt8SFace = enabled) } },
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                SettingSwitchRow(
+                    title = "Chống giả mạo thụ động (MiniFASNet)",
                     subtitle = "Chặn ảnh in / màn hình (nên tắt trên webcam máy ảo hoặc Cam PC).",
                     checked = settings.livenessEnabled,
                     onCheckedChange = { enabled -> onUpdate { it.copy(livenessEnabled = enabled) } },
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Bật / Tắt GPU NNAPI
+                SettingSwitchRow(
+                    title = "Xác thực chủ động (Active Liveness)",
+                    subtitle = "Yêu cầu 1 động tác ngẫu nhiên (quay trái / phải / ngẩng lên) trước khi xác nhận tên.",
+                    checked = settings.activeLivenessEnabled,
+                    onCheckedChange = { enabled -> onUpdate { it.copy(activeLivenessEnabled = enabled) } },
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                SettingSwitchRow(
+                    title = "Âm thanh & Rung phản hồi",
+                    subtitle = "Kêu bíp + rung nhẹ khi điểm danh khớp (No face -> > T) hoặc cảnh báo giả mạo.",
+                    checked = settings.feedbackEnabled,
+                    onCheckedChange = { enabled -> onUpdate { it.copy(feedbackEnabled = enabled) } },
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
                 SettingSwitchRow(
                     title = "Ưu tiên GPU / NNAPI (FP16) cho SFace",
                     subtitle = "Mặc định tắt (ORT-XNNPACK CPU ổn định & nhanh nhất trên MT6765G).",
@@ -294,7 +348,7 @@ fun SettingsDialog(
                     onCheckedChange = { enabled -> onUpdate { it.copy(useGpuBackend = enabled) } },
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Button(
                     onClick = onDismiss,
@@ -309,6 +363,39 @@ fun SettingsDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChoicePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) Color(0xFF2563EB).copy(alpha = 0.28f) else Color(0xFF1E293B),
+        border = BorderStroke(
+            1.dp,
+            if (selected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.10f),
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFFE0F2FE) else Color(0xFFCBD5E1),
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier
+                .padding(vertical = 9.dp)
+                .fillMaxWidth(),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

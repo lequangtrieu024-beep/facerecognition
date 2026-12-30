@@ -186,6 +186,8 @@ fun PcWebcamScreen(
             context = context,
             mode = "PC_WEBCAM",
             initialUseGpu = settings.useGpuBackend,
+            initialUseInt8 = settings.useInt8SFace,
+            initialMaxInputSide = settings.yunetMaxInputSide,
         )
     }
 
@@ -237,6 +239,7 @@ fun PcWebcamScreen(
     val latestEvalSession by rememberUpdatedState(evalSession)
     var pendingSamples by remember { mutableStateOf(listOf<FloatArray>()) }
     var pendingAvatarJpeg by remember { mutableStateOf<ByteArray?>(null) }
+    var updatingPersonTarget by remember { mutableStateOf<PersonEntity?>(null) }
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -362,9 +365,22 @@ fun PcWebcamScreen(
                                 enrollUiState = out.enrollUiState
                             }
                             if (out.completedEnrollSamples != null) {
-                                pendingSamples = out.completedEnrollSamples
-                                pendingAvatarJpeg = out.completedEnrollAvatar
-                                showEnrollDialog = true
+                                val target = updatingPersonTarget
+                                if (target != null) {
+                                    val merged = GalleryBackupManager.mergeNewSamples(
+                                        existing = target,
+                                        newSamples = out.completedEnrollSamples,
+                                        newAvatarJpeg = out.completedEnrollAvatar,
+                                    )
+                                    scope.launch {
+                                        personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                                    }
+                                    updatingPersonTarget = null
+                                } else {
+                                    pendingSamples = out.completedEnrollSamples
+                                    pendingAvatarJpeg = out.completedEnrollAvatar
+                                    showEnrollDialog = true
+                                }
                             }
                             if (out.newHistoryLogs.isNotEmpty()) {
                                 scope.launch {
@@ -527,15 +543,25 @@ fun PcWebcamScreen(
                     val (state, completed, avatar) = pipeline.skipCurrentEnrollSlot()
                     enrollUiState = state
                     if (completed != null) {
-                        pendingSamples = completed
-                        pendingAvatarJpeg = avatar
-                        showEnrollDialog = true
+                        val target = updatingPersonTarget
+                        if (target != null) {
+                            val merged = GalleryBackupManager.mergeNewSamples(target, completed, avatar)
+                            scope.launch {
+                                personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                            }
+                            updatingPersonTarget = null
+                        } else {
+                            pendingSamples = completed
+                            pendingAvatarJpeg = avatar
+                            showEnrollDialog = true
+                        }
                     }
                 },
                 onCancel = {
                     enrollUiState = pipeline.cancelEnroll()
                     pendingSamples = emptyList()
                     pendingAvatarJpeg = null
+                    updatingPersonTarget = null
                 },
             )
         } else {
@@ -679,6 +705,20 @@ fun PcWebcamScreen(
                 },
                 onDelete = { id ->
                     scope.launch { personDao.deleteById(id) }
+                },
+                onAddSamples = { person ->
+                    showListDialog = false
+                    updatingPersonTarget = person
+                    pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
+                    enrollUiState = pipeline.startGuidedEnroll()
+                },
+                onImportPersons = { imported ->
+                    scope.launch {
+                        for (p in imported) {
+                            personDao.insert(p)
+                        }
+                    }
                 },
                 onDismiss = { showListDialog = false },
             )

@@ -75,43 +75,49 @@ object OrtDeviceBenchmark {
         val normBase = FaceMatcher.l2Normalize(baselineVec)
         logStats("SFace OpenCV-CPU", cvTimes, cosine = 1.0f)
 
-        // 2. ONNX Runtime backends (SFace)
+        // 2. ONNX Runtime backends (SFace FP32 & SFace INT8)
         val byteScratch = ByteArray(112 * 112 * 3)
-        for (backend in listOf(OrtBackend.CPU, OrtBackend.XNNPACK, OrtBackend.NNAPI_FP16)) {
-            var session: OrtModelSession? = null
-            try {
-                val tInit0 = System.nanoTime()
-                session = OrtModelSession.create(
-                    context = context,
-                    assetName = "face_recognition_sface_2021dec.onnx",
-                    inputShape = longArrayOf(1L, 3L, 112L, 112L),
-                    preferredOrder = listOf(backend),
-                    numThreads = 4,
-                )
-                val initMs = (System.nanoTime() - tInit0) / 1_000_000.0
-                if (session.backend != backend) {
-                    Log.w(TAG, "SFace ${backend.label} fell back to ${session.backend.label}")
-                    continue
-                }
-                var outVec = FloatArray(0)
-                repeat(warmup) {
-                    outVec = session.run { dst ->
-                        OrtModelSession.writeMatToNchwFloatBuffer(aligned, byteScratch, dst, swapRB = true)
+        val sfaceVariants = listOf(
+            "SFace-FP32" to SFaceEmbedder.MODEL_FP32_ASSET,
+            "SFace-INT8" to SFaceEmbedder.MODEL_INT8_ASSET,
+        )
+        for ((variantLabel, assetName) in sfaceVariants) {
+            for (backend in listOf(OrtBackend.CPU, OrtBackend.XNNPACK, OrtBackend.NNAPI_FP16)) {
+                var session: OrtModelSession? = null
+                try {
+                    val tInit0 = System.nanoTime()
+                    session = OrtModelSession.create(
+                        context = context,
+                        assetName = assetName,
+                        inputShape = longArrayOf(1L, 3L, 112L, 112L),
+                        preferredOrder = listOf(backend),
+                        numThreads = 4,
+                    )
+                    val initMs = (System.nanoTime() - tInit0) / 1_000_000.0
+                    if (session.backend != backend) {
+                        Log.w(TAG, "$variantLabel ${backend.label} fell back to ${session.backend.label}")
+                        continue
                     }
-                }
-                val times = DoubleArray(iters) {
-                    val t0 = System.nanoTime()
-                    outVec = session.run { dst ->
-                        OrtModelSession.writeMatToNchwFloatBuffer(aligned, byteScratch, dst, swapRB = true)
+                    var outVec = FloatArray(0)
+                    repeat(warmup) {
+                        outVec = session.run { dst ->
+                            OrtModelSession.writeMatToNchwFloatBuffer(aligned, byteScratch, dst, swapRB = true)
+                        }
                     }
-                    (System.nanoTime() - t0) / 1_000_000.0
+                    val times = DoubleArray(iters) {
+                        val t0 = System.nanoTime()
+                        outVec = session.run { dst ->
+                            OrtModelSession.writeMatToNchwFloatBuffer(aligned, byteScratch, dst, swapRB = true)
+                        }
+                        (System.nanoTime() - t0) / 1_000_000.0
+                    }
+                    val cos = FaceMatcher.cosineSimilarity(normBase, FaceMatcher.l2Normalize(outVec))
+                    logStats("$variantLabel ${backend.label} (init=${"%.0f".format(initMs)}ms)", times, cosine = cos)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "$variantLabel ${backend.label} UNSUPPORTED/FAILED: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    session?.close()
                 }
-                val cos = FaceMatcher.cosineSimilarity(normBase, FaceMatcher.l2Normalize(outVec))
-                logStats("SFace ${backend.label} (init=${"%.0f".format(initMs)}ms)", times, cosine = cos)
-            } catch (e: Throwable) {
-                Log.w(TAG, "SFace ${backend.label} UNSUPPORTED/FAILED: ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
-                session?.close()
             }
         }
 

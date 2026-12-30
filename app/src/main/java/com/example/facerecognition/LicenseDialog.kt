@@ -57,12 +57,12 @@ private val ThirdPartyLicenses = listOf(
         sha256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     ),
     LicenseItem(
-        name = "SFace (Face Recognition)",
-        version = "face_recognition_sface_2021dec.onnx (38,696,353 B)",
+        name = "SFace (Face Recognition FP32 & INT8)",
+        version = "FP32 (38.7 MB) + INT8 (9.9 MB, OpenCV Zoo)",
         license = "Apache-2.0",
         source = "opencv/opencv_zoo · models/face_recognition_sface",
-        details = "Tuyên bố Apache-2.0 trong thư mục model của OpenCV Zoo. Lưu ý: repo nghiên cứu gốc zhongyy/SFace không có file LICENSE riêng (đã ghi chú kiểm toán trong docs/licenses/).",
-        sha256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        details = "Tuyên bố Apache-2.0 trong thư mục model của OpenCV Zoo (gồm cả bản lượng tử hóa INT8). Lưu ý: repo gốc zhongyy/SFace không có file LICENSE riêng (đã ghi chú trong docs/licenses/sface/).",
+        sha256 = "FP32: 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79\nINT8: 2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a",
     ),
     LicenseItem(
         name = "MiniFASNetV2 & V1SE (Passive Anti-Spoofing)",

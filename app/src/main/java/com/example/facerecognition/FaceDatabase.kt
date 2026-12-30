@@ -57,6 +57,9 @@ interface PersonDao {
     @Query("UPDATE persons SET name = :newName WHERE id = :id")
     suspend fun updateName(id: Long, newName: String)
 
+    @Query("UPDATE persons SET embedding = :embedding, sample_count = :sampleCount, avatar_jpeg = :avatarJpeg WHERE id = :id")
+    suspend fun updateTemplates(id: Long, embedding: ByteArray, sampleCount: Int, avatarJpeg: ByteArray?)
+
     @Query("DELETE FROM persons WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

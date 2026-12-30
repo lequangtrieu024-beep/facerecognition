@@ -17,14 +17,17 @@ data class EmbeddingResult(
 /**
  * Trích xuất embedding 128 chiều bằng SFace:
  * - Tái sử dụng OpenCV FaceRecognizerSF.alignCrop() để căn chỉnh 5 landmarks chính xác.
- * - Hỗ trợ chuyển đổi trực tiếp giữa CPU (ORT-XNNPACK -> ORT-CPU -> OpenCV-CPU)
- *   và GPU/NNAPI (ORT-NNAPI-FP16 -> fallback XNNPACK -> CPU -> OpenCV-CPU).
- * - Khóa synchronized đảm bảo an toàn khi chuyển backend giữa lúc đang suy luận.
+ * - Hỗ trợ chuyển đổi trực tiếp giữa:
+ *   + CPU (ORT-XNNPACK -> ORT-CPU -> OpenCV-CPU) và GPU/NNAPI (ORT-NNAPI-FP16 -> fallback CPU)
+ *   + Độ chính xác FP32 (38.7 MB) và INT8 lượng tử hóa (9.9 MB, OpenCV Zoo Apache-2.0)
+ * - Khóa synchronized đảm bảo an toàn khi chuyển backend/precision giữa lúc đang suy luận.
  */
 class SFaceEmbedder(
     context: Context,
-    private val modelAssetName: String = "face_recognition_sface_2021dec.onnx",
+    private val fp32AssetName: String = MODEL_FP32_ASSET,
+    private val int8AssetName: String = MODEL_INT8_ASSET,
     initialUseGpu: Boolean = false,
+    initialUseInt8: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val lock = Any()
@@ -39,17 +42,24 @@ class SFaceEmbedder(
     var activeBackend: OrtBackend = OrtBackend.OPENCV_CPU
         private set
 
+    @Volatile
+    var activeUseInt8: Boolean = initialUseInt8
+        private set
+
+    val activeBackendDisplay: String
+        get() = "${activeBackend.label} (${if (activeUseInt8) "INT8" else "FP32"})"
+
     init {
-        val modelFile = copyAssetIfNeeded(appContext, modelAssetName)
+        val modelFile = copyAssetIfNeeded(appContext, fp32AssetName)
         recognizer = FaceRecognizerSF.create(modelFile.absolutePath, "")
-        switchMode(initialUseGpu)
+        switchMode(useGpu = initialUseGpu, useInt8 = initialUseInt8)
     }
 
     /**
-     * Chuyển đổi runtime cho SFace ngay trong lúc app đang chạy.
-     * Nên gọi trên background worker thread để không làm khựng UI (~200-400ms tạo session).
+     * Chuyển đổi runtime (CPU/GPU) và precision (FP32/INT8) cho SFace ngay trong lúc app đang chạy.
+     * Nên gọi trên background worker thread để không làm khựng UI (~150-350ms tạo session).
      */
-    fun switchMode(useGpu: Boolean): OrtBackend = synchronized(lock) {
+    fun switchMode(useGpu: Boolean, useInt8: Boolean = activeUseInt8): OrtBackend = synchronized(lock) {
         if (isReleased) return activeBackend
         val preferredOrder = if (useGpu) {
             listOf(OrtBackend.NNAPI_FP16, OrtBackend.XNNPACK, OrtBackend.CPU)
@@ -57,6 +67,7 @@ class SFaceEmbedder(
             listOf(OrtBackend.XNNPACK, OrtBackend.CPU)
         }
         val numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+        val targetAsset = if (useInt8) int8AssetName else fp32AssetName
 
         val oldSession = ortSession
         ortSession = null
@@ -65,18 +76,20 @@ class SFaceEmbedder(
         try {
             val newSession = OrtModelSession.create(
                 context = appContext,
-                assetName = modelAssetName,
+                assetName = targetAsset,
                 inputShape = longArrayOf(1L, 3L, 112L, 112L),
                 preferredOrder = preferredOrder,
                 numThreads = numThreads,
             )
             ortSession = newSession
             activeBackend = newSession.backend
-            Log.i("SFaceEmbed", "Switched mode (useGpu=$useGpu) -> ${activeBackend.label}")
+            activeUseInt8 = useInt8
+            Log.i("SFaceEmbed", "Switched mode (useGpu=$useGpu, int8=$useInt8) -> $activeBackendDisplay")
         } catch (e: Throwable) {
-            Log.w("SFaceEmbed", "ONNX Runtime switch failed (useGpu=$useGpu) -> fallback to OpenCV CPU", e)
+            Log.w("SFaceEmbed", "ONNX Runtime switch failed (useGpu=$useGpu, int8=$useInt8) -> fallback OpenCV FP32", e)
             ortSession = null
             activeBackend = OrtBackend.OPENCV_CPU
+            activeUseInt8 = false
         }
         return activeBackend
     }
@@ -90,13 +103,9 @@ class SFaceEmbedder(
         }
         val startNs = System.nanoTime()
 
-        // 1. Căn chỉnh khuôn mặt bằng 5 landmarks của YuNet (112x112 BGR)
         recognizer.alignCrop(bgrMat, faceRow, alignedFace)
-
-        // 2. Chạy suy luận qua ONNX Runtime (hoặc fallback OpenCV CPU nếu có lỗi)
         val raw = runInferenceWithFallback(alignedFace)
 
-        // 3. Chuẩn hóa L2
         var sumSq = 0.0
         for (v in raw) sumSq += v * v
         val rawNorm = sqrt(sumSq)
@@ -129,10 +138,11 @@ class SFaceEmbedder(
                     )
                 }
             } catch (e: Throwable) {
-                Log.w("SFaceEmbed", "ORT inference failed -> falling back to OpenCV CPU", e)
+                Log.w("SFaceEmbed", "ORT inference failed -> falling back to OpenCV CPU FP32", e)
                 session.close()
                 ortSession = null
                 activeBackend = OrtBackend.OPENCV_CPU
+                activeUseInt8 = false
             }
         }
 
@@ -160,5 +170,10 @@ class SFaceEmbedder(
             }
         }
         return outFile
+    }
+
+    companion object {
+        const val MODEL_FP32_ASSET = "face_recognition_sface_2021dec.onnx"
+        const val MODEL_INT8_ASSET = "face_recognition_sface_2021dec_int8.onnx"
     }
 }
