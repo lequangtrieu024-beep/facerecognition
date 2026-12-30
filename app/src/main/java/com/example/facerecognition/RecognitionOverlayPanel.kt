@@ -638,6 +638,20 @@ fun RecognitionInfoPanel(
                             fontFamily = FontFamily.Monospace,
                             lineHeight = 15.sp,
                         )
+                    } else if (batteryTempC > 0f) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Nhiệt độ: %.1f°C (%s)",
+                                batteryTempC,
+                                thermalMode,
+                            ),
+                            color = Color(0xFFBAFDDE),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 15.sp,
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))

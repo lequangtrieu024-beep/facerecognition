@@ -74,6 +74,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
 
+private enum class AppSourceMode {
+    CAMERA,
+    VIDEO,
+    PC_WEBCAM,
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,7 +119,7 @@ class MainActivity : ComponentActivity() {
                 val rootScope = rememberCoroutineScope()
                 val rootPersonDao = remember { AppDatabase.getInstance(context).personDao() }
 
-                var useVideoMode by remember { mutableStateOf(false) }
+                var sourceMode by remember { mutableStateOf(AppSourceMode.CAMERA) }
                 var useFrontCamera by remember { mutableStateOf(true) }
                 var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
                 var isVideoPaused by remember { mutableStateOf(false) }
@@ -136,7 +142,7 @@ class MainActivity : ComponentActivity() {
                     if (uri != null) {
                         selectedVideoUri = uri
                         isVideoPaused = false
-                        useVideoMode = true
+                        sourceMode = AppSourceMode.VIDEO
                     }
                 }
 
@@ -160,17 +166,25 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (useVideoMode && selectedVideoUri != null) {
-                        VideoTestScreen(
-                            videoUri = selectedVideoUri!!,
-                            isPaused = isVideoPaused || isExtractingPhotos || photoEnrollResult != null,
-                            onEnrollmentActiveChanged = { isGuidedEnrollActive = it },
-                        )
-                    } else {
-                        CameraPreviewScreen(
-                            useFrontCamera = useFrontCamera,
-                            onEnrollmentActiveChanged = { isGuidedEnrollActive = it },
-                        )
+                    when {
+                        sourceMode == AppSourceMode.VIDEO && selectedVideoUri != null -> {
+                            VideoTestScreen(
+                                videoUri = selectedVideoUri!!,
+                                isPaused = isVideoPaused || isExtractingPhotos || photoEnrollResult != null,
+                                onEnrollmentActiveChanged = { isGuidedEnrollActive = it },
+                            )
+                        }
+                        sourceMode == AppSourceMode.PC_WEBCAM -> {
+                            PcWebcamScreen(
+                                onEnrollmentActiveChanged = { isGuidedEnrollActive = it },
+                            )
+                        }
+                        else -> {
+                            CameraPreviewScreen(
+                                useFrontCamera = useFrontCamera,
+                                onEnrollmentActiveChanged = { isGuidedEnrollActive = it },
+                            )
+                        }
                     }
 
                     // Thông báo trạng thái khi đang trích xuất hoặc lưu mẫu từ ảnh
@@ -234,50 +248,79 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text("Chọn Video", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                             }
-                            if (!useVideoMode) {
+                            if (sourceMode != AppSourceMode.PC_WEBCAM) {
                                 Button(
-                                    onClick = { useFrontCamera = !useFrontCamera },
+                                    onClick = { sourceMode = AppSourceMode.PC_WEBCAM },
                                     contentPadding = compactPadding,
                                     modifier = Modifier.height(38.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF0F766E),
+                                        containerColor = Color(0xFF7C3AED),
                                         contentColor = Color.White,
                                     )
                                 ) {
-                                    Text(
-                                        if (useFrontCamera) "Cam sau" else "Cam trước",
-                                        fontSize = 12.5.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                                    Text("Cam PC", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }
-                            } else {
-                                Button(
-                                    onClick = { isVideoPaused = !isVideoPaused },
-                                    contentPadding = compactPadding,
-                                    modifier = Modifier.height(38.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF334155),
-                                        contentColor = Color.White,
-                                    )
-                                ) {
-                                    Text(
-                                        if (isVideoPaused) "Tiếp tục" else "Tạm dừng",
-                                        fontSize = 12.5.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                            }
+                            when (sourceMode) {
+                                AppSourceMode.CAMERA -> {
+                                    Button(
+                                        onClick = { useFrontCamera = !useFrontCamera },
+                                        contentPadding = compactPadding,
+                                        modifier = Modifier.height(38.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0F766E),
+                                            contentColor = Color.White,
+                                        )
+                                    ) {
+                                        Text(
+                                            if (useFrontCamera) "Cam sau" else "Cam trước",
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
-                                Button(
-                                    onClick = { useVideoMode = false },
-                                    contentPadding = compactPadding,
-                                    modifier = Modifier.height(38.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF0F766E),
-                                        contentColor = Color.White,
-                                    )
-                                ) {
-                                    Text("Camera", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                AppSourceMode.VIDEO -> {
+                                    Button(
+                                        onClick = { isVideoPaused = !isVideoPaused },
+                                        contentPadding = compactPadding,
+                                        modifier = Modifier.height(38.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF334155),
+                                            contentColor = Color.White,
+                                        )
+                                    ) {
+                                        Text(
+                                            if (isVideoPaused) "Tiếp tục" else "Tạm dừng",
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { sourceMode = AppSourceMode.CAMERA },
+                                        contentPadding = compactPadding,
+                                        modifier = Modifier.height(38.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0F766E),
+                                            contentColor = Color.White,
+                                        )
+                                    ) {
+                                        Text("Camera", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                AppSourceMode.PC_WEBCAM -> {
+                                    Button(
+                                        onClick = { sourceMode = AppSourceMode.CAMERA },
+                                        contentPadding = compactPadding,
+                                        modifier = Modifier.height(38.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0F766E),
+                                            contentColor = Color.White,
+                                        )
+                                    ) {
+                                        Text("Camera", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -331,6 +374,7 @@ fun VideoTestScreen(
     val manualCaptureRequested = remember { AtomicBoolean(false) }
     val thermalGovernor = remember { ThermalGovernor(context) }
     val evalLogger = remember { EvalLogger(context) }
+    val metricsLogger = remember { MetricsConsoleLogger(mode = "VIDEO") }
     val matchConfig = remember { MatchConfig(thresholdT = 0.6f, marginM = 0.05f, useMargin = true) }
 
     val db = remember { AppDatabase.getInstance(context) }
@@ -366,8 +410,9 @@ fun VideoTestScreen(
     val latestUseGpuBackend by rememberUpdatedState(useGpuBackend)
     var activeBackendLabel by remember { mutableStateOf(embedder.activeBackend.label) }
     var liveFps by remember { mutableDoubleStateOf(0.0) }
-    var batteryTempC by remember { mutableFloatStateOf(0f) }
-    var thermalMode by remember { mutableStateOf("COOL") }
+    val initialThermal = remember { thermalGovernor.current() }
+    var batteryTempC by remember { mutableFloatStateOf(initialThermal.batteryTempC) }
+    var thermalMode by remember { mutableStateOf(initialThermal.displayLabel) }
     var showDebug by remember { mutableStateOf(true) }
 
     var evalSession by remember { mutableStateOf(EvalSession(condition = "C8_video")) }
@@ -488,7 +533,7 @@ fun VideoTestScreen(
                     val frameStartElapsed = SystemClock.elapsedRealtime()
                     val thermal = thermalGovernor.current(frameStartElapsed)
                     batteryTempC = thermal.batteryTempC
-                    thermalMode = thermal.label
+                    thermalMode = thermal.displayLabel
 
                     val (sampleW, sampleH) = computeScaledVideoSize(latestVideoWidth, latestVideoHeight, maxSide = 480)
                     val targetBitmap = reusableBitmap
@@ -736,6 +781,22 @@ fun VideoTestScreen(
                                     liveFps = (frameTimestampsMs.size - 1) * 1000.0 / spanMs.toDouble()
                                 }
                             }
+
+                            metricsLogger.maybeLog(
+                                nowElapsedMs = nowElapsed,
+                                fps = liveFps,
+                                detectResult = uiDetectResult,
+                                spoofResult = cachedSpoofResult,
+                                livenessEnabled = latestLivenessEnabled,
+                                embedMs = lastEmbedMs,
+                                backendLabel = embedder.activeBackend.label,
+                                matchResult = cachedMatchResult,
+                                qualityBadge = qualityBadge,
+                                tempC = thermal.batteryTempC,
+                                thermalDisplayLabel = thermal.displayLabel,
+                                gallerySize = currentGallery.size,
+                                thresholdT = matchConfig.thresholdT,
+                            )
                         }
                     } catch (e: CancellationException) {
                         throw e

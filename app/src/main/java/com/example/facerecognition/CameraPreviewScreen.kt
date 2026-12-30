@@ -137,13 +137,15 @@ fun CameraPreviewScreen(
     val latestUseGpuBackend by rememberUpdatedState(useGpuBackend)
     var activeBackendLabel by remember { mutableStateOf(embedder.activeBackend.label) }
     var liveFps by remember { mutableDoubleStateOf(0.0) }
-    var batteryTempC by remember { mutableFloatStateOf(0f) }
-    var thermalMode by remember { mutableStateOf("COOL") }
+    val initialThermal = remember { thermalGovernor.current() }
+    var batteryTempC by remember { mutableFloatStateOf(initialThermal.batteryTempC) }
+    var thermalMode by remember { mutableStateOf(initialThermal.displayLabel) }
     var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var showDebug by remember { mutableStateOf(true) }
     val matchConfig = remember { MatchConfig(thresholdT = 0.6f, marginM = 0.05f, useMargin = true) }
     val evalLogger = remember { EvalLogger(context) }
+    val metricsLogger = remember { MetricsConsoleLogger(mode = "CAMERA") }
     var evalSession by remember { mutableStateOf(EvalSession()) }
     var showEvalDialog by remember { mutableStateOf(false) }
     val latestEvalSession by rememberUpdatedState(evalSession)
@@ -192,7 +194,7 @@ fun CameraPreviewScreen(
             if (hasHardwareCamera) {
                 null
             } else {
-                "Thiết bị không có camera khả dụng (0 camera).\nHãy bấm \"Mẫu từ ảnh\" để đăng ký hoặc \"Chọn Video\" để kiểm thử."
+                "Thiết bị không có camera khả dụng (0 camera).\nHãy bấm \"Cam PC\" (dùng webcam máy tính), \"Mẫu từ ảnh\" hoặc \"Chọn Video\" bên dưới."
             }
         )
     }
@@ -387,7 +389,7 @@ fun CameraPreviewScreen(
                         val frameStartElapsed = SystemClock.elapsedRealtime()
                         val thermal = thermalGovernor.current(frameStartElapsed)
                         batteryTempC = thermal.batteryTempC
-                        thermalMode = thermal.label
+                        thermalMode = thermal.displayLabel
 
                         // Tạo khoảng nghỉ CPU theo mức nhiệt độ (và khi không có mặt) để tránh quá nhiệt MT6765G
                         val effectiveIntervalMs = if (consecutiveNoFaceFrames >= NO_FACE_IDLE_FRAMES) {
@@ -646,6 +648,22 @@ fun CameraPreviewScreen(
                                     liveFps = (frameTimestampsMs.size - 1) * 1000.0 / spanMs.toDouble()
                                 }
                             }
+
+                            metricsLogger.maybeLog(
+                                nowElapsedMs = nowElapsed,
+                                fps = liveFps,
+                                detectResult = uiDetectResult,
+                                spoofResult = cachedSpoofResult,
+                                livenessEnabled = latestLivenessEnabled,
+                                embedMs = lastEmbedMs,
+                                backendLabel = embedder.activeBackend.label,
+                                matchResult = cachedMatchResult,
+                                qualityBadge = qualityBadge,
+                                tempC = thermal.batteryTempC,
+                                thermalDisplayLabel = thermal.displayLabel,
+                                gallerySize = currentGallery.size,
+                                thresholdT = matchConfig.thresholdT,
+                            )
                         } catch (e: Exception) {
                             Log.e("GateG3", "G3 detect+embed failed", e)
                         } finally {
