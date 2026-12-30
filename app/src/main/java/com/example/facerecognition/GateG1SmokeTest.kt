@@ -45,17 +45,22 @@ fun runGateG1SmokeTest(context: Context) {
     )
 
     val faces = Mat()
-    val t0 = System.nanoTime()
-    detector.detect(img, faces)
-    val detectMs = (System.nanoTime() - t0) / 1_000_000.0
+    try {
+        val t0 = System.nanoTime()
+        detector.detect(img, faces)
+        val detectMs = (System.nanoTime() - t0) / 1_000_000.0
 
-    Log.i("GateG1", "Image: ${img.cols()}x${img.rows()} | Faces: ${faces.rows()} | detect_ms: ${"%.2f".format(detectMs)}")
-    for (i in 0 until faces.rows()) {
-        val x = faces.get(i, 0)[0]
-        val y = faces.get(i, 1)[0]
-        val w = faces.get(i, 2)[0]
-        val h = faces.get(i, 3)[0]
-        val score = faces.get(i, 14)[0]
-        Log.i("GateG1", "Face #$i bbox=($x, $y, $w, $h) score=${"%.3f".format(score)}")
+        Log.i("GateG1", "Image: ${img.cols()}x${img.rows()} | Faces: ${faces.rows()} | detect_ms: ${"%.2f".format(detectMs)}")
+        for (i in 0 until faces.rows()) {
+            val x = faces.get(i, 0)[0]
+            val y = faces.get(i, 1)[0]
+            val w = faces.get(i, 2)[0]
+            val h = faces.get(i, 3)[0]
+            val score = faces.get(i, 14)[0]
+            Log.i("GateG1", "Face #$i bbox=($x, $y, $w, $h) score=${"%.3f".format(score)}")
+        }
+    } finally {
+        faces.release()
+        img.release()
     }
 }

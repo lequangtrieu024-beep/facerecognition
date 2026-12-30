@@ -30,7 +30,7 @@ data class SpoofResult(
     val spoofMs: Double,
 ) {
     val warningText: String
-        get() = "Cảnh báo: Giả mạo (${label.displayName})"
+        get() = "Giả mạo: ${label.displayName}"
 }
 
 data class CropBounds(
@@ -65,6 +65,8 @@ class MiniFASNetSpoofDetector(
         val name: String,
     )
 
+    private val lock = Any()
+    private var isReleased = false
     private val models: List<ModelEntry>
     private val resizedMat = Mat()
     private val inputSize = Size(INPUT_SIZE.toDouble(), INPUT_SIZE.toDouble())
@@ -85,7 +87,17 @@ class MiniFASNetSpoofDetector(
         Log.i("SpoofDet", "Loaded ${models.size} MiniFASNet ONNX model(s): ${models.joinToString { "${it.name}(x${it.scale})" }}")
     }
 
-    fun predict(bgrMat: Mat, face: FaceBox): SpoofResult {
+    fun predict(bgrMat: Mat, face: FaceBox): SpoofResult = synchronized(lock) {
+        if (isReleased) {
+            return SpoofResult(
+                isReal = true,
+                label = LivenessLabel.REAL,
+                realScore = 0f,
+                paperScore = 0f,
+                screenScore = 0f,
+                spoofMs = 0.0,
+            )
+        }
         val startNs = System.nanoTime()
         val srcW = bgrMat.cols()
         val srcH = bgrMat.rows()
@@ -181,7 +193,9 @@ class MiniFASNetSpoofDetector(
         )
     }
 
-    fun release() {
+    fun release() = synchronized(lock) {
+        if (isReleased) return
+        isReleased = true
         resizedMat.release()
     }
 

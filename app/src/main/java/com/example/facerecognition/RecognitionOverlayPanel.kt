@@ -71,6 +71,8 @@ fun RecognitionInfoPanel(
     onResetSamples: () -> Unit = {},
     onStartGuidedEnroll: (() -> Unit)? = null,
     spoofResult: SpoofResult? = null,
+    qualityBadge: String? = null,
+    qualityHint: String? = null,
     livenessEnabled: Boolean = true,
     onToggleLiveness: (() -> Unit)? = null,
     useGpuBackend: Boolean = false,
@@ -81,9 +83,11 @@ fun RecognitionInfoPanel(
     thermalMode: String = "COOL",
 ) {
     val isSpoof = spoofResult != null && !spoofResult.isReal
+    val showQualityHint = !isSpoof && qualityHint != null
     val statusColor by animateColorAsState(
         targetValue = when {
             isSpoof -> Color(0xFFEF4444)
+            showQualityHint -> Color(0xFF38BDF8)
             matchResult?.isMatch == true -> MatchEmerald
             matchResult != null -> UnknownAmber
             else -> IdleSlate
@@ -95,6 +99,7 @@ fun RecognitionInfoPanel(
     val badgeTextColor by animateColorAsState(
         targetValue = when {
             isSpoof -> Color(0xFFFECACA)
+            showQualityHint -> Color(0xFFBAE6FD)
             matchResult?.isMatch == true -> MatchTextEmerald
             matchResult != null -> UnknownTextAmber
             else -> Color(0xFFEBE2F0)
@@ -105,6 +110,7 @@ fun RecognitionInfoPanel(
 
     val statusLabel = when {
         isSpoof -> "GIẢ MẠO"
+        showQualityHint -> qualityBadge ?: "QUÁ XA"
         matchResult?.isMatch == true -> "ĐÃ KHỚP"
         matchResult != null -> "CHƯA KHỚP"
         else -> "CHỜ KHUÔN MẶT"
@@ -126,13 +132,13 @@ fun RecognitionInfoPanel(
             .widthIn(max = 520.dp)
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(22.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
         color = HudSurface,
         border = BorderStroke(1.dp, HudBorder),
-        shadowElevation = 12.dp,
+        shadowElevation = 10.dp,
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             // Hàng trạng thái nhận diện + nút bật/tắt Debug
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -157,20 +163,21 @@ fun RecognitionInfoPanel(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isSpoof) {
-                                spoofResult.warningText
-                            } else {
-                                matchResult?.displayName ?: "No face"
+                            text = when {
+                                isSpoof -> spoofResult.warningText
+                                showQualityHint -> qualityHint
+                                else -> matchResult?.displayName ?: "No face"
                             },
                             color = when {
                                 isSpoof -> Color(0xFFFECACA)
+                                showQualityHint -> Color(0xFFE0F2FE)
                                 matchResult?.isMatch == true -> MatchTextEmerald
                                 else -> Color.White
                             },
-                            fontSize = if (isSpoof) 16.sp else 20.sp,
-                            lineHeight = if (isSpoof) 20.sp else 24.sp,
+                            fontSize = if (isSpoof || showQualityHint) 16.sp else 19.sp,
+                            lineHeight = if (isSpoof || showQualityHint) 20.sp else 23.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = if (isSpoof) 2 else 1,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
@@ -497,7 +504,7 @@ fun RecognitionInfoPanel(
             ) {
                 Column {
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
+                        modifier = Modifier.padding(vertical = 6.dp),
                         color = Color.Black.copy(alpha = 0.12f),
                     )
                     if (spoofResult != null || onToggleLiveness != null) {

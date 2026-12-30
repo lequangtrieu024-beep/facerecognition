@@ -145,6 +145,8 @@ object HeadPoseEstimator {
 class EnrollmentQualityEvaluator(
     private val config: QualityConfig = QualityConfig(),
 ) {
+    private val lock = Any()
+    private var isReleased = false
     private val grayMat = Mat()
     private val laplacianMat = Mat()
     private val meanMat = MatOfDouble()
@@ -160,7 +162,14 @@ class EnrollmentQualityEvaluator(
         targetSlot: EnrollPoseSlot,
         baselinePose: HeadPose? = null,
         isRealCheck: ((Mat, FaceBox) -> Boolean)? = null,
-    ): QualityCheckResult {
+    ): QualityCheckResult = synchronized(lock) {
+        if (isReleased) {
+            return QualityCheckResult(
+                isReadyForPose = false,
+                message = "Đưa khuôn mặt vào khung oval",
+                level = EnrollStatusLevel.IDLE,
+            )
+        }
         val faces = detectResult.faces
         if (faces.isEmpty()) {
             return QualityCheckResult(
@@ -307,7 +316,9 @@ class EnrollmentQualityEvaluator(
         }
     }
 
-    fun release() {
+    fun release() = synchronized(lock) {
+        if (isReleased) return
+        isReleased = true
         grayMat.release()
         laplacianMat.release()
         meanMat.release()

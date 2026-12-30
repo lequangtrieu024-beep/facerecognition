@@ -123,3 +123,127 @@ object FaceMatcher {
         )
     }
 }
+
+data class MatchQualityVerdict(
+    val isAcceptable: Boolean,
+    val badge: String? = null,
+    val hint: String? = null,
+)
+
+/**
+ * Lọc khuôn mặt quá xa / quá nhỏ / độ tin cậy YuNet thấp trước khi đưa vào SFace.
+ * Tránh hiện tượng mặt mờ ở xa bị phóng lên 112x112 làm mất chi tiết định danh
+ * và khiến điểm cosine của người lạ nhảy ngẫu nhiên vượt ngưỡng T.
+ */
+object MatchQualityGate {
+    const val DEFAULT_MIN_FACE_WIDTH_PX = 52f
+    const val DEFAULT_MIN_DETECT_SCORE = 0.72f
+
+    fun evaluate(
+        faceWidth: Float,
+        faceScore: Float,
+        frameWidth: Int,
+        frameHeight: Int,
+        minFaceWidthPx: Float = DEFAULT_MIN_FACE_WIDTH_PX,
+        minDetectScore: Float = DEFAULT_MIN_DETECT_SCORE,
+    ): MatchQualityVerdict {
+        val minFrameDim = minOf(frameWidth, frameHeight).toFloat()
+        val effectiveMinWidth = if (minFrameDim >= 400f) {
+            minFaceWidthPx
+        } else {
+            minOf(minFaceWidthPx, (minFrameDim * 0.12f).coerceAtLeast(30f))
+        }
+
+        if (faceWidth < effectiveMinWidth) {
+            return MatchQualityVerdict(
+                isAcceptable = false,
+                badge = "QUÁ XA",
+                hint = "Quá xa — lại gần hơn",
+            )
+        }
+        if (faceScore < minDetectScore) {
+            return MatchQualityVerdict(
+                isAcceptable = false,
+                badge = "CHƯA RÕ",
+                hint = "Khuôn mặt chưa rõ",
+            )
+        }
+        return MatchQualityVerdict(isAcceptable = true)
+    }
+}
+
+/**
+ * Chốt kết quả so khớp qua cửa sổ trượt (mặc định 2/3 frame gần nhất cùng khớp 1 ID)
+ * kèm hysteresis giữ trạng thái và xác nhận nhanh khi điểm rất cao:
+ * - Điểm sát ngưỡng [T, T + instantConfirmMargin): bắt buộc đủ 2/3 frame để chặn nhiễu người lạ.
+ * - Điểm vượt xa ngưỡng (>= T + instantConfirmMargin, vd >= 0.75 khi T=0.65): xác nhận ngay,
+ *   tránh hiển thị vô lý "Unknown" khi tương đồng cosine đã ~0.83.
+ * - Khi ĐÃ xác nhận đúng người: không nhấp nháy về Unknown chỉ vì 1 frame rớt nhẹ.
+ */
+class MatchTemporalSmoother(
+    private val windowSize: Int = 3,
+    private val confirmVotesRequired: Int = 2,
+    private val instantConfirmMargin: Float = 0.10f,
+) {
+    private val history = ArrayDeque<MatchResult>(windowSize)
+    private var confirmedId: Long? = null
+    private var confirmedName: String? = null
+
+    fun push(raw: MatchResult): MatchResult {
+        if (history.size >= windowSize) {
+            history.removeFirst()
+        }
+        history.addLast(raw)
+
+        if (raw.isMatch && raw.top1Id != null) {
+            val isVeryHighConfidence = raw.top1Score >= (raw.thresholdT + instantConfirmMargin)
+            // Đã xác nhận đúng người này hoặc điểm vượt rất xa ngưỡng T -> hiện tên ngay
+            if (confirmedId == raw.top1Id || isVeryHighConfidence) {
+                confirmedId = raw.top1Id
+                confirmedName = raw.top1Name
+                return raw
+            }
+            val votesForTop1 = history.count { it.isMatch && it.top1Id == raw.top1Id }
+            return if (votesForTop1 >= confirmVotesRequired) {
+                confirmedId = raw.top1Id
+                confirmedName = raw.top1Name
+                raw
+            } else {
+                raw.copy(isMatch = false, displayName = "Unknown")
+            }
+        }
+
+        // Frame hiện tại không vượt T: nếu vẫn còn >= 2/3 phiếu cho người đã xác nhận thì giữ nguyên để khỏi nháy
+        val holdId = confirmedId
+        val holdName = confirmedName
+        if (holdId != null && holdName != null) {
+            val votesForHeld = history.count { it.isMatch && it.top1Id == holdId }
+            if (votesForHeld >= confirmVotesRequired) {
+                return raw.copy(
+                    isMatch = true,
+                    displayName = holdName,
+                    top1Id = holdId,
+                    top1Name = holdName,
+                )
+            }
+        }
+
+        confirmedId = null
+        confirmedName = null
+        return raw
+    }
+
+    /**
+     * Trả về true nếu frame mới nhất vừa vượt ngưỡng T nhưng chưa đủ số phiếu xác nhận:
+     * luồng phân tích nên chạy SFace ở frame kế tiếp thay vì giữ cache lâu.
+     */
+    fun needsConfirmation(smoothed: MatchResult?): Boolean {
+        return history.isNotEmpty() && history.last().isMatch && smoothed?.isMatch != true
+    }
+
+    fun reset() {
+        history.clear()
+        confirmedId = null
+        confirmedName = null
+    }
+}

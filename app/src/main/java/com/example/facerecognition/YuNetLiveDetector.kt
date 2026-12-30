@@ -46,11 +46,13 @@ data class DetectResult(
 class YuNetLiveDetector(
     context: Context,
     modelAssetName: String = "face_detection_yunet_2023mar.onnx",
-    scoreThreshold: Float = 0.7f,
+    scoreThreshold: Float = 0.65f,
     nmsThreshold: Float = 0.3f,
     topK: Int = 5000,
-    private val maxInputSide: Int = 320
+    private val maxInputSide: Int = 416
 ) {
+    private val lock = Any()
+    private var isReleased = false
     private val detector: FaceDetectorYN
     private val bgrMat = Mat()
     private val resizedBgrMat = Mat()
@@ -70,9 +72,10 @@ class YuNetLiveDetector(
         )
     }
 
-    fun detect(rgbaMat: Mat): DetectResult {
+    fun detect(rgbaMat: Mat): DetectResult = synchronized(lock) {
+        if (isReleased) return DetectResult(emptyList(), rgbaMat.cols(), rgbaMat.rows(), 0.0)
         Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
-        return detectBgr(bgrMat)
+        return detectBgrLocked(bgrMat)
     }
 
     /**
@@ -80,7 +83,12 @@ class YuNetLiveDetector(
      * Tự động thu nhỏ đầu vào theo [maxInputSide] (VD: 480x640 -> 240x320, giảm ~4 lần số pixel)
      * rồi quy đổi ngược bbox và 5 landmarks về hệ tọa độ ảnh gốc để SFace alignCrop chính xác.
      */
-    fun detectBgr(inputBgr: Mat): DetectResult {
+    fun detectBgr(inputBgr: Mat): DetectResult = synchronized(lock) {
+        if (isReleased) return DetectResult(emptyList(), inputBgr.cols(), inputBgr.rows(), 0.0)
+        return detectBgrLocked(inputBgr)
+    }
+
+    private fun detectBgrLocked(inputBgr: Mat): DetectResult {
         val startNs = System.nanoTime()
 
         val origW = inputBgr.cols()
@@ -187,7 +195,9 @@ class YuNetLiveDetector(
         )
     }
 
-    fun release() {
+    fun release() = synchronized(lock) {
+        if (isReleased) return
+        isReleased = true
         bgrMat.release()
         resizedBgrMat.release()
         facesMat.release()

@@ -100,4 +100,86 @@ class FaceMatcherTest {
         assertEquals(1, legacyUnpacked.size)
         assertEquals(1f, FaceMatcher.cosineSimilarity(samples[0], legacyUnpacked[0]), 1e-5f)
     }
+
+    @Test
+    fun matchQualityGate_rejectsSmallDistantOrLowScoreFace() {
+        val tooFar = MatchQualityGate.evaluate(
+            faceWidth = 42f,
+            faceScore = 0.92f,
+            frameWidth = 480,
+            frameHeight = 640,
+        )
+        assertFalse(tooFar.isAcceptable)
+        assertEquals("QUÁ XA", tooFar.badge)
+
+        val lowScore = MatchQualityGate.evaluate(
+            faceWidth = 140f,
+            faceScore = 0.68f,
+            frameWidth = 480,
+            frameHeight = 640,
+        )
+        assertFalse(lowScore.isAcceptable)
+        assertEquals("CHƯA RÕ", lowScore.badge)
+
+        val ok = MatchQualityGate.evaluate(
+            faceWidth = 140f,
+            faceScore = 0.91f,
+            frameWidth = 480,
+            frameHeight = 640,
+        )
+        assertTrue(ok.isAcceptable)
+        assertNull(ok.hint)
+    }
+
+    @Test
+    fun matchTemporalSmoother_rejectsSingleSpikeAndConfirmsTwoOfThreeSameId() {
+        val smoother = MatchTemporalSmoother(windowSize = 3, confirmVotesRequired = 2)
+        val matchAn = MatchResult(true, "An", 1L, "An", 0.68f, null, null, 0.1, 0.65f, 0.05f)
+        val matchBinh = MatchResult(true, "Binh", 2L, "Binh", 0.67f, 0.60f, 0.07f, 0.1, 0.65f, 0.05f)
+        val unknown = MatchResult(false, "Unknown", 1L, "An", 0.45f, null, null, 0.1, 0.65f, 0.05f)
+
+        // 1 frame nhiễu vượt T -> vẫn giữ Unknown và yêu cầu xác nhận frame kế
+        val first = smoother.push(matchAn)
+        assertFalse(first.isMatch)
+        assertEquals("Unknown", first.displayName)
+        assertTrue(smoother.needsConfirmation(first))
+
+        // Đổi sang ID khác -> chưa đủ 2 phiếu cho cùng 1 người
+        val secondOther = smoother.push(matchBinh)
+        assertFalse(secondOther.isMatch)
+        assertEquals("Unknown", secondOther.displayName)
+
+        // Frame thứ 3 lại khớp An -> đủ 2/3 cho An -> xác nhận!
+        val confirmed = smoother.push(matchAn)
+        assertTrue(confirmed.isMatch)
+        assertEquals("An", confirmed.displayName)
+        assertFalse(smoother.needsConfirmation(confirmed))
+
+        // Frame tiếp theo vẫn là An -> 2/3 phiếu gần nhất là An
+        val held = smoother.push(matchAn)
+        assertTrue(held.isMatch)
+        assertEquals("An", held.displayName)
+
+        // 1 frame rớt nhẹ dưới T (history = [An, An, Unknown]) -> giữ An để không nháy về Unknown
+        val singleDip = smoother.push(unknown)
+        assertTrue(singleDip.isMatch)
+        assertEquals("An", singleDip.displayName)
+
+        // Frame tiếp theo tiếp tục dưới T (history = [An, Unknown, Unknown]) -> chuyển về Unknown
+        val dropToUnknown = smoother.push(unknown)
+        assertFalse(dropToUnknown.isMatch)
+        assertEquals("Unknown", dropToUnknown.displayName)
+
+        // Sau reset, 1 frame khớp sát ngưỡng (0.68 < 0.75) phải chờ xác nhận lại từ đầu
+        smoother.reset()
+        assertFalse(smoother.push(unknown).isMatch)
+        assertFalse(smoother.push(matchAn).isMatch)
+
+        // Điểm rất cao (>= T + 0.10 = 0.75, vd 0.83) -> xác nhận NGAY ở frame đầu tiên, không hiện Unknown vô lý
+        smoother.reset()
+        val veryHighMatch = MatchResult(true, "An", 1L, "An", 0.83f, null, null, 0.1, 0.65f, 0.05f)
+        val instant = smoother.push(veryHighMatch)
+        assertTrue(instant.isMatch)
+        assertEquals("An", instant.displayName)
+    }
 }

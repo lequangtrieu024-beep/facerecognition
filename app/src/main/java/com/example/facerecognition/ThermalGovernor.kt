@@ -106,7 +106,7 @@ class ThermalGovernor(
             else -> ThermalProfile(
                 label = "COOL",
                 batteryTempC = tempC,
-                minFrameIntervalMs = 66L, // Trần ~15 FPS, tạo khoảng nghỉ CPU giữa các frame
+                minFrameIntervalMs = 45L, // Trần ~22 FPS khi máy mát cho mượt
                 embedIntervalFrames = 6,
                 openCvThreads = minOf(4, maxCores)
             )

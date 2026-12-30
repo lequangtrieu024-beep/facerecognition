@@ -33,6 +33,7 @@ class SFaceEmbedder(
     private val featureMat = Mat()
     private val byteScratch = ByteArray(112 * 112 * 3)
     private var ortSession: OrtModelSession? = null
+    private var isReleased = false
 
     @Volatile
     var activeBackend: OrtBackend = OrtBackend.OPENCV_CPU
@@ -49,6 +50,7 @@ class SFaceEmbedder(
      * Nên gọi trên background worker thread để không làm khựng UI (~200-400ms tạo session).
      */
     fun switchMode(useGpu: Boolean): OrtBackend = synchronized(lock) {
+        if (isReleased) return activeBackend
         val preferredOrder = if (useGpu) {
             listOf(OrtBackend.NNAPI_FP16, OrtBackend.XNNPACK, OrtBackend.CPU)
         } else {
@@ -83,6 +85,9 @@ class SFaceEmbedder(
      * Căn chỉnh khuôn mặt bằng 5 landmarks (alignCrop), lấy embedding 128 chiều và chuẩn hóa L2.
      */
     fun extract(bgrMat: Mat, faceRow: Mat): EmbeddingResult = synchronized(lock) {
+        if (isReleased) {
+            return EmbeddingResult(embedding = FloatArray(0), embedMs = 0.0, norm = 0.0)
+        }
         val startNs = System.nanoTime()
 
         // 1. Căn chỉnh khuôn mặt bằng 5 landmarks của YuNet (112x112 BGR)
@@ -138,6 +143,8 @@ class SFaceEmbedder(
     }
 
     fun release() = synchronized(lock) {
+        if (isReleased) return
+        isReleased = true
         ortSession?.close()
         ortSession = null
         alignedFace.release()
