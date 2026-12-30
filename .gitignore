@@ -16,3 +16,11 @@ local.properties
 
 .idea/
 opencv/build/
+
+# File log cục bộ & cache Python
+/eval_log.csv
+/stability_*.csv
+/metrics_*.csv
+scripts/__pycache__/
+*.pyc
+

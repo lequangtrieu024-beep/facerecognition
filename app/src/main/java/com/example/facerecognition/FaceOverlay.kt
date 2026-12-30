@@ -15,9 +15,25 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Thông tin hiển thị cho từng khuôn mặt khi nhận diện nhiều người cùng khung hình.
+ * Lưu ý TC4: label chỉ chứa tên + điểm cosine thô (vd "triệu · 0.81"), KHÔNG chứa "%".
+ */
+data class FaceOverlayItem(
+    val face: FaceBox,
+    val label: String? = null,
+    val isMatch: Boolean? = null,
+    val isSpoof: Boolean = false,
+)
 
 @Composable
 fun FaceOverlay(
@@ -27,6 +43,7 @@ fun FaceOverlay(
     isMatch: Boolean? = null,
     isSpoof: Boolean = false,
     fitInside: Boolean = false,
+    labeledFaces: List<FaceOverlayItem> = emptyList(),
 ) {
     val targetPrimaryColor = when {
         isSpoof -> Color(0xFFEF4444) // đỏ cảnh báo giả mạo
@@ -39,12 +56,25 @@ fun FaceOverlay(
         animationSpec = tween(durationMillis = 220),
         label = "faceBoxAccent"
     )
-    val secondaryAccent = Color(0xFF38BDF8)
+    val textMeasurer = rememberTextMeasurer()
+
+    val drawItems = if (labeledFaces.isNotEmpty()) {
+        labeledFaces
+    } else {
+        faces.mapIndexed { idx, f ->
+            FaceOverlayItem(
+                face = f,
+                label = null,
+                isMatch = if (idx == 0) isMatch else null,
+                isSpoof = if (idx == 0) isSpoof else false,
+            )
+        }
+    }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        if ((frameWidth <= 0) || (frameHeight <= 0) || faces.isEmpty()) return@Canvas
+        if ((frameWidth <= 0) || (frameHeight <= 0) || drawItems.isEmpty()) return@Canvas
 
-        // FILL_CENTER dùng max, còn ContentScale.Fit (chế độ Video) dùng min
+        // FILL_CENTER dùng max, còn ContentScale.Fit (chế độ Video / Cam PC) dùng min
         val scale = if (fitInside) {
             min(
                 size.width / frameWidth.toFloat(),
@@ -59,88 +89,132 @@ fun FaceOverlay(
         val dx = (size.width - frameWidth * scale) / 2f
         val dy = (size.height - frameHeight * scale) / 2f
 
-        val cornerRadiusPx = 16.dp.toPx()
-        val glowStrokePx = 7.dp.toPx()
-        val bracketStrokePx = 3.2.dp.toPx()
-        val subtleBorderPx = 1.dp.toPx()
+        val strokeWidth = 3.2.dp.toPx()
+        val glowStrokeWidth = 8.dp.toPx()
+        val thinFrameStroke = 1.dp.toPx()
+        val cornerRadius = 18.dp.toPx()
+        val pillPadH = 8.dp.toPx()
+        val pillPadV = 3.dp.toPx()
+        val pillGap = 6.dp.toPx()
+        val pillRadius = 8.dp.toPx()
 
-        faces.forEachIndexed { index, (x, y, width, height, _) ->
-            val left = x * scale + dx
-            val top = y * scale + dy
-            val w = width * scale
-            val h = height * scale
+        drawItems.forEachIndexed { index, item ->
+            val f = item.face
+            val left = f.x * scale + dx
+            val top = f.y * scale + dy
+            val w = f.width * scale
+            val h = f.height * scale
             val right = left + w
             val bottom = top + h
 
-            val accent = if (index == 0) primaryAccent else secondaryAccent
-            val minSide = min(w, h).coerceAtLeast(24f)
-            val cornerLen = minSide * 0.23f
-            val r = min(cornerRadiusPx, cornerLen * 0.65f)
+            val accent = when {
+                labeledFaces.isEmpty() && index == 0 -> primaryAccent
+                item.isSpoof -> Color(0xFFEF4444)
+                item.isMatch == true -> Color(0xFF10B981)
+                item.isMatch == false -> Color(0xFFF59E0B)
+                else -> Color(0xFF38BDF8)
+            }
+            val r = min(cornerRadius, min(w, h) * 0.25f)
+            val arm = min(28.dp.toPx(), min(w, h) * 0.24f)
 
-            // Lớp phủ nhẹ bên trong khung khuôn mặt
+            // Khung kính mỏng phủ nhẹ bên trong
             drawRoundRect(
-                color = accent.copy(alpha = 0.07f),
+                color = accent.copy(alpha = 0.08f),
                 topLeft = Offset(left, top),
                 size = Size(w, h),
                 cornerRadius = CornerRadius(r, r)
             )
-
-            // Viền mảnh nối 4 góc
             drawRoundRect(
-                color = accent.copy(alpha = 0.26f),
+                color = accent.copy(alpha = 0.30f),
                 topLeft = Offset(left, top),
                 size = Size(w, h),
                 cornerRadius = CornerRadius(r, r),
-                style = Stroke(width = subtleBorderPx)
+                style = Stroke(width = thinFrameStroke)
             )
 
-            val bracketPath = Path().apply {
-                // Góc trên-trái
-                moveTo(left, top + cornerLen)
+            // 4 góc ngắm bo tròn kiểu viewfinder hiện đại
+            val cornersPath = Path().apply {
+                moveTo(left, top + arm)
                 lineTo(left, top + r)
                 quadraticTo(left, top, left + r, top)
-                lineTo(left + cornerLen, top)
+                lineTo(left + arm, top)
 
-                // Góc trên-phải
-                moveTo(right - cornerLen, top)
+                moveTo(right - arm, top)
                 lineTo(right - r, top)
                 quadraticTo(right, top, right, top + r)
-                lineTo(right, top + cornerLen)
+                lineTo(right, top + arm)
 
-                // Góc dưới-phải
-                moveTo(right, bottom - cornerLen)
-                lineTo(right, bottom - r)
-                quadraticTo(right, bottom, right - r, bottom)
-                lineTo(right - cornerLen, bottom)
+                moveTo(left, bottom - arm)
+                lineTo(left, bottom - r)
+                quadraticTo(left, bottom, left + r, bottom)
+                lineTo(left + arm, bottom)
 
-                // Góc dưới-trái
-                moveTo(left + cornerLen, bottom)
-                lineTo(left + r, bottom)
-                quadraticTo(left, bottom, left, bottom - r)
-                lineTo(left, bottom - cornerLen)
+                moveTo(right - arm, bottom)
+                lineTo(right - r, bottom)
+                quadraticTo(right, bottom, right, bottom - r)
+                lineTo(right, bottom - arm)
             }
 
-            // Hào quang nhẹ quanh 4 góc
             drawPath(
-                path = bracketPath,
+                path = cornersPath,
                 color = accent.copy(alpha = 0.24f),
                 style = Stroke(
-                    width = glowStrokePx,
+                    width = glowStrokeWidth,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+            drawPath(
+                path = cornersPath,
+                color = accent,
+                style = Stroke(
+                    width = strokeWidth,
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round
                 )
             )
 
-            // Đường góc chính sắc nét
-            drawPath(
-                path = bracketPath,
-                color = accent,
-                style = Stroke(
-                    width = bracketStrokePx,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
+            // Nhãn tên + cosine đặt gọn ngay mép dưới khung mặt (căn giữa cằm) để không bị HUD phía trên đè
+            val labelText = item.label
+            if (!labelText.isNullOrBlank()) {
+                val measured = textMeasurer.measure(
+                    text = labelText,
+                    style = TextStyle(
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                 )
-            )
+                val pillW = measured.size.width + pillPadH * 2f
+                val pillH = measured.size.height + pillPadV * 2f
+                val centerX = left + w / 2f
+                val pillX = (centerX - pillW / 2f).coerceIn(4f, (size.width - pillW - 4f).coerceAtLeast(4f))
+                val bottomSafeLimit = (size.height - 132.dp.toPx()).coerceAtLeast(pillH + 8f)
+                val preferredBelowY = bottom + pillGap
+                val pillY = if (preferredBelowY + pillH <= bottomSafeLimit) {
+                    preferredBelowY
+                } else {
+                    (top - pillH - pillGap).coerceAtLeast(4f)
+                }
+
+                drawRoundRect(
+                    color = Color(0xFF090D16).copy(alpha = 0.84f),
+                    topLeft = Offset(pillX, pillY),
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillRadius, pillRadius),
+                )
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.85f),
+                    topLeft = Offset(pillX, pillY),
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillRadius, pillRadius),
+                    style = Stroke(width = 1.2.dp.toPx()),
+                )
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(pillX + pillPadH, pillY + pillPadV),
+                )
+            }
         }
     }
 }

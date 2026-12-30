@@ -182,4 +182,42 @@ class FaceMatcherTest {
         assertTrue(instant.isMatch)
         assertEquals("An", instant.displayName)
     }
+
+    @Test
+    fun appSettings_toMatchConfig_respectsMarginToggle() {
+        val defaultCfg = AppSettings().toMatchConfig()
+        assertEquals(0.60f, defaultCfg.thresholdT, 1e-5f)
+        assertEquals(0.05f, defaultCfg.marginM, 1e-5f)
+        assertTrue(defaultCfg.useMargin)
+
+        val zeroMarginCfg = AppSettings(thresholdT = 0.70f, marginM = 0f).toMatchConfig()
+        assertEquals(0.70f, zeroMarginCfg.thresholdT, 1e-5f)
+        assertFalse(zeroMarginCfg.useMargin)
+    }
+
+    @Test
+    fun recognitionLogThrottle_recordsOnlyAfterNoFaceNotFromUnknown() {
+        val throttle = RecognitionLogThrottle(cooldownMs = 3_000L)
+
+        // 1. Từ No face -> MATCH:1 => ghi 1 lần
+        assertEquals(listOf("MATCH:1"), throttle.onMatchedKeys(setOf("MATCH:1"), 10_000L))
+
+        // 2. Đứng yên hoặc tụt xuống Unknown (emptySet nhưng CHƯA No face) rồi khớp lại => KHÔNG ghi thêm
+        assertEquals(emptyList<String>(), throttle.onMatchedKeys(emptySet(), 14_000L))
+        assertEquals(emptyList<String>(), throttle.onMatchedKeys(setOf("MATCH:1"), 15_000L))
+        assertEquals(emptyList<String>(), throttle.onMatchedKeys(setOf("MATCH:1"), 70_000L))
+
+        // 3. Người thứ 2 bước vào chung khung hình => ghi 1 lần cho MATCH:2
+        assertEquals(listOf("MATCH:2"), throttle.onMatchedKeys(setOf("MATCH:1", "MATCH:2"), 71_000L))
+
+        // 4. Rời hẳn khung hình (No face) => mở khóa phiên mới
+        throttle.onNoFace()
+
+        // 5. Quay lại: MATCH:1 đã qua >= 3s từ 10s -> ghi mới; MATCH:2 mới ghi ở 71s nên 72.5s chưa đủ cooldown 3s
+        assertEquals(listOf("MATCH:1"), throttle.onMatchedKeys(setOf("MATCH:1", "MATCH:2"), 72_500L))
+
+        // 6. Rời hẳn (No face) rồi quay lại sau > 3s => ghi lượt mới cho MATCH:2
+        throttle.onNoFace()
+        assertEquals(listOf("MATCH:2"), throttle.onMatchedKeys(setOf("MATCH:2"), 76_000L))
+    }
 }

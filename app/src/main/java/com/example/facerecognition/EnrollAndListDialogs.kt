@@ -1,10 +1,14 @@
 package com.example.facerecognition
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -265,19 +269,35 @@ fun PersonListDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
+                                        val avatarBitmap = remember(person.id, person.avatarJpeg?.size) {
+                                            person.avatarJpeg?.let { bytes ->
+                                                runCatching {
+                                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                                }.getOrNull()
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
-                                                .size(38.dp)
+                                                .size(42.dp)
                                                 .clip(CircleShape)
                                                 .background(avatarColor.copy(alpha = 0.22f)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = initial,
-                                                color = avatarColor,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            if (avatarBitmap != null) {
+                                                Image(
+                                                    bitmap = avatarBitmap,
+                                                    contentDescription = person.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = initial,
+                                                    color = avatarColor,
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
 
                                         Column(modifier = Modifier.weight(1f)) {

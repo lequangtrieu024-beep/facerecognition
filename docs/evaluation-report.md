@@ -161,4 +161,15 @@
 3. **Thiếu log CSV tách riêng cỡ lớn cho C2 và C3:** Các điều kiện ánh sáng yếu/ngược sáng (`C2`) và góc nghiêng sâu (`C3`) mới kiểm tra định tính ở Ngày 11, chưa gom đủ số lượng frame định lượng riêng như C1/C4/C5/C6/C7.
 4. **Giới hạn Passive Liveness (`MiniFASNetV2 + V1SE`):** Sau khi bổ sung 2 mô hình chống giả mạo thụ động (`scale=2.7` + `scale=4.0`, `spoof_ms ≈ 40.4–51.7 ms`, đo nhanh bản `release` trên OPPO CPH2325 đạt `7.0–8.1 FPS` ở chế độ `COOL` `38.4–38.6°C`), cần lưu ý: **Passive Liveness trên 1 camera RGB chỉ chặn tốt ảnh in và màn hình điện thoại/máy tính cơ bản, chưa chống được mặt nạ 3D hoặc màn hình độ phân giải siêu cao.** (Chưa chạy lại bài đo bền 12 phút C10 sau khi thêm MiniFASNet.)
 5. **Cosine similarity & điểm liveness chưa calibration:** Cả hai điểm **không** mang ý nghĩa xác suất `%`.
-6. **Giới hạn phần cứng CPU (`MT6765G`):** Chạy ONNX FP32 trên CPU ARM Cortex-A53 giới hạn FPS dưới giả thuyết `≥ 10 FPS` và nền nhiệt cao khi chạy dài hạn. Hướng cải thiện tương lai: chuyển sang model lượng tử hóa **INT8** hoặc runtime có **NNAPI / GPU delegate** (LiteRT / ONNX Runtime Mobile).
+6. **Giới hạn phần cứng CPU (`MT6765G`):** Chạy ONNX FP32 trên CPU ARM Cortex-A53 giới hạn FPS dưới giả thuyết `≥ 10 FPS` và nền nhiệt cao khi chạy dài hạn. Thực nghiệm tách biệt với **ONNX Runtime Android `1.32.0`** trên OPPO CPH2325 (`docs/eval/gpu-ort-benchmark.md`) xác nhận: `ORT-XNNPACK` (CPU) đạt p95 **`128.6 ms`** (khớp OpenCV cosine `1.000000`), còn `ORT-NNAPI-FP16` trên GPU PowerVR GE8320 chậm hơn **16×** (`1.899,8 ms`) do phân mảnh đồ thị. Hướng cải thiện tiếp theo: lượng tử hóa **INT8 QDQ** cho NPU trên các SoC đời mới.
+
+---
+
+## 10. Bổ sung Kiểm chứng Nâng cấp sau Ngày 15 (Kiến trúc, R8 & XVN)
+
+| Hạng mục đo kiểm | Trước nâng cấp | Sau nâng cấp | Ghi chú đo thực tế |
+| :--- | :---: | :---: | :--- |
+| **Dung lượng `app-release.apk`** | `335.37 MB` | **`139.85 MB`** (`-58.3%`) | Bật R8 (`isMinifyEnabled`, `isShrinkResources`) + giữ `arm64-v8a, armeabi-v7a` cho release (`debug` vẫn giữ đủ `x86_64` cho Emulator) |
+| **Unit Tests (`:app:testDebugUnitTest`)** | `8/8 PASS` | **`21/21 PASS`** | Bổ sung test cho `MatchQualityGate`, `MatchTemporalSmoother`, `EnrollmentController`, `MiniFASNetSpoofDetector`, `AppSettings`, `RecognitionLogThrottle` |
+| **Khởi chạy bản Release (R8) trên `XVN` (`Android 15`)** | Chưa đo (`0.0°C`) | **PASS (`0` crash)** | OpenCV `4T` + `ORT-XNNPACK` + `MiniFASNetV2+V1SE` + Room DB v2 (`MIGRATION_1_2`) + cảm biến nhiệt SoC `thermal_zone0`: **`57.4°C (SoC COOL)`**, RAM **`TOTAL PSS 172.8 MB`** (`176,904 KB`) |
+| **Kiến trúc Pipeline** | Lặp ở 3 màn hình | **1 lớp `FaceRecognitionPipeline.kt`** | Hợp nhất cho CameraX / Video / Cam PC, hỗ trợ nhận diện đồng thời 1–3 mặt có nhãn trên khung, cài đặt ngưỡng trực tiếp và lịch sử điểm danh CSV |

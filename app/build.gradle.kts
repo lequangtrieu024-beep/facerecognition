@@ -22,8 +22,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Giữ ABI ARM thực tế trên bản release (debug vẫn giữ đủ x86_64 cho Android Emulator)
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             signingConfig = signingConfigs.getByName("debug") // tạm dùng để cài test bản release trên máy thật
         }
     }

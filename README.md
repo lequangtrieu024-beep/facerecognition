@@ -6,25 +6,33 @@
 
 ## 1. Tính năng chính & Kiến trúc On-Device
 
-- **Camera thời gian thực:** CameraX `1.4.1` (`PreviewView` + `ImageAnalysis` `480×640`, `STRATEGY_KEEP_ONLY_LATEST`, hỗ trợ xoay/lật gương camera trước và sau).
-- **Phát hiện khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN`, tự động co kích thước đầu vào (`maxInputSide = 320`) để giảm độ trễ và quy đổi ngược tọa độ bounding box + 5 landmarks về ảnh gốc.
-- **Chống giả mạo thụ động (`MiniFASNetV2 + V1SE`):** Kết hợp 2 mô hình ONNX (`2.7_80x80_MiniFASNetV2.onnx`, `scale=2.7` và `4_0_0_80x80_MiniFASNetV1SE.onnx`, `scale=4.0`) chạy qua OpenCV DNN + làm mượt 3 frame (`2/3` vote mới báo giả). Khi phát hiện giả mạo (Ảnh in / Màn hình), khung mặt chuyển đỏ, bỏ qua `SFace` để tiết kiệm CPU và **chặn luôn đăng ký** vào Room DB.
-- **Trích xuất embedding (`SFace`):** `face_recognition_sface_2021dec.onnx` qua OpenCV `FaceRecognizerSF` (`alignCrop` bằng 5 landmarks → `feature` 128 chiều → chuẩn hóa L2).
-- **Quản lý danh bạ ngoại tuyến (`Room DB`):** Đăng ký người dùng theo **5 góc mặt có hướng dẫn (`Nhìn thẳng · Quay trái · Quay phải · Ngẩng lên · Cúi xuống`)**, lưu đầy đủ 5 vector L2 riêng biệt vào Room DB (tương thích ngược với bản ghi 1 vector cũ); xem danh sách, đổi tên và xóa người dùng ngay trong app.
-- **Nhận diện 1:N & Hiển thị chuẩn nghĩa (`[TC4]`):** So khớp đa mẫu bằng **Cosine Similarity** (lấy điểm `max` trên các mẫu góc mặt của từng người), trả tên người khớp hoặc `"Unknown"`, hiển thị `"Tương đồng (cosine)"` (**không** hiển thị `%` / xác suất) cùng FPS trực tiếp trên HUD.
-- **Tối ưu hiệu năng & điều tiết nhiệt (`ThermalGovernor`):** Giãn nhịp SFace theo IoU khuôn mặt, tự điều chỉnh số luồng OpenCV (`4 → 3 → 2`) và khoảng nghỉ khung hình khi nhiệt độ pin tăng, ghi log đánh giá bất đồng bộ.
-- **Chế độ Đánh giá (Eval CSV) & Màn hình License:** Tích hợp sẵn dialog ghi log thực nghiệm CSV (`EvalLogger.kt`) và dialog thông báo bản quyền bên thứ ba (`LicenseDialog.kt`).
+- **Đa nguồn đầu vào thời gian thực (`FaceRecognitionPipeline` hợp nhất):**
+  - **CameraX `1.4.1`** (`PreviewView` + `ImageAnalysis` `480×640`, xử lý `YUV_420_888` chuẩn `rowStride`/`pixelStride`, nút đảo **Cam trước ↔ Cam sau**).
+  - **Chế độ Video (`Chọn Video`)** dùng `MediaPlayer` + `TextureView` và **Mẫu từ ảnh** (`GetMultipleContents`, trích xuất ngay mẫu + ảnh đại diện không cần camera).
+  - **Chế độ `Cam PC` (`adb reverse` loopback `127.0.0.1:8080`)** qua [pc_webcam_bridge.py](scripts/pc_webcam_bridge.py) cho thiết bị không có camera như board HDMI `XVN`.
+- **Phát hiện đa khuôn mặt (`YuNet`):** `face_detection_yunet_2023mar.onnx` qua OpenCV `FaceDetectorYN` (`maxInputSide = 416`, sắp xếp khuôn mặt lớn nhất lên đầu), hỗ trợ **nhận diện đồng thời 1–3 người trong cùng khung hình** kèm nhãn tên + điểm cosine trực tiếp trên từng khung mặt.
+- **Lọc chất lượng & chống nháy (`MatchQualityGate` + `MatchTemporalSmoother`):** Chặn mặt quá xa (`minFaceWidthPx` tùy chỉnh) hoặc `score` thấp trước khi chạy SFace; yêu cầu `2/3` frame cùng ID cho điểm sát ngưỡng `[T, T+0.10)`, xác nhận ngay khi điểm cao `>= T+0.10`, kèm hysteresis chống nháy về `Unknown`.
+- **Chống giả mạo thụ động (`MiniFASNetV2 + V1SE`):** Kết hợp 2 mô hình ONNX (`2.7_80x80_MiniFASNetV2.onnx`, `scale=2.7` và `4_0_0_80x80_MiniFASNetV1SE.onnx`, `scale=4.0`) + làm mượt 3 frame (`2/3` vote) + cache nhịp 2–3 frame khi mặt đứng yên. Chặn ảnh in / màn hình, bỏ qua SFace để giảm tải CPU và chặn đăng ký giả mạo.
+- **Trích xuất embedding (`SFace` + ONNX Runtime `1.32.0`):** `face_recognition_sface_2021dec.onnx` dùng OpenCV `alignCrop` (5 landmarks) + suy luận qua **ONNX Runtime Android (`ORT-XNNPACK` mặc định)**, có nút chuyển trực tiếp **CPU ↔ GPU/NNAPI (FP16)** và fallback an toàn về `OpenCV-CPU`.
+- **Đăng ký 5 góc tự động + Danh bạ có ảnh đại diện + Lịch sử điểm danh (`Room DB v2`):**
+  - Đăng ký thông minh 5 góc (`Thẳng · Trái · Phải · Ngẩng · Cúi`) tự động bắt khung theo độ nét (Laplacian), độ sáng, góc quay 5 landmarks và kiểm tra đa dạng mẫu; tự cắt **ảnh đại diện 96×96 JPEG** lưu vào Room DB (`MIGRATION_1_2`).
+  - **Lịch sử nhận diện / Điểm danh** cục bộ (`recognition_logs`, chống ghi trùng 5 giây) kèm nút **Xuất CSV** (`attendance_history.csv`).
+- **Cài đặt trực tiếp trên app (`AppSettingsStore`):** Chỉnh và lưu ngay ngưỡng `T` (`0.45–0.80`), `M` (`0.00–0.15`), bề rộng mặt tối thiểu (`30–140 px`), số mặt nhận diện (`1–3`), Liveness và CPU/GPU.
+- **Điều tiết nhiệt đa thiết bị (`ThermalGovernor`) & Log Terminal (`FaceMetrics`):** Đọc `BatteryManager` trên điện thoại và tự fallback sang `/sys/class/thermal/thermal_zone*` (SoC) trên thiết bị không pin như `XVN`; in trực tiếp toàn bộ chỉ số ra terminal PC qua [watch_metrics.py](scripts/watch_metrics.py).
+- **Tối ưu R8 / ProGuard bản Release:** Giảm dung lượng `app-release.apk` từ **`335.37 MB` → `139.85 MB` (`-58.3%`)** với keep rules tối thiểu cho OpenCV & ONNX Runtime.
 
-### Luồng xử lý (Pipeline)
+### Luồng xử lý (Pipeline hợp nhất — `FaceRecognitionPipeline.kt`)
 
 ```text
-CameraX ImageAnalysis (YUV_420_888, 480x640)
-   └─► FramePreprocessor (YUV → BGR trực tiếp, xoay + lật gương, tái sử dụng Mat)
-        └─► YuNetLiveDetector (resize max 320px → FaceDetectorYN → bbox + 5 landmarks)
-             └─► SFaceEmbedder (alignCrop trên ảnh gốc → 128-dim vector → L2 normalize)
-                  └─► FaceMatcher (Cosine Similarity 1:N với Room DB, T = 0.60, M = 0.05)
-                       ├─► FaceOverlay + RecognitionOverlayPanel (HUD + Debug panel)
-                       └─► EvalLogger (ghi CSV bất đồng bộ khi bật REC)
+CameraX (480x640) / Video (TextureView) / Cam PC (MJPEG 127.0.0.1:8080)
+   └─► YuNetLiveDetector (maxInputSide=416 → tối đa 3 mặt, bbox + 5 landmarks)
+        └─► MatchQualityGate (lọc mặt quá xa / score thấp)
+             └─► MiniFASNetV2 + V1SE (cache 2–3 frame + làm mượt 3 frame)
+                  └─► SFaceEmbedder (alignCrop 112x112 → ORT-XNNPACK / NNAPI → 128D L2)
+                       └─► FaceMatcher + MatchTemporalSmoother (Multi-template 1:N, T/M từ Settings)
+                            ├─► FaceOverlay (nhãn tên + cosine trên từng khung mặt — TC4)
+                            ├─► Room DB v2 (persons + avatar 96x96 + recognition_logs CSV)
+                            └─► EvalLogger (CSV) & MetricsConsoleLogger (FaceMetrics -> PC terminal)
 ```
 
 ---

@@ -96,7 +96,6 @@ class MainActivity : ComponentActivity() {
             if (runOrtBench) {
                 OrtDeviceBenchmark.runAsync(this)
             } else if (isDebuggable) {
-                // Chạy smoke test Gate G1 ở luồng nền chỉ trên bản debug để không chậm khởi động
                 val appCtx = applicationContext
                 Thread({ runGateG1SmokeTest(appCtx) }, "gate-g1-smoke").start()
             }
@@ -146,7 +145,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Lấy 1 hoặc nhiều ảnh từ máy để trích xuất mẫu khuôn mặt ngay mà không cần camera/video
                 val imagePicker = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetMultipleContents()
                 ) { uris ->
@@ -187,7 +185,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Thông báo trạng thái khi đang trích xuất hoặc lưu mẫu từ ảnh
                     val bannerText = when {
                         isExtractingPhotos -> "Đang trích xuất khuôn mặt từ ảnh..."
                         statusBanner != null -> statusBanner
@@ -215,50 +212,50 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (!isGuidedEnrollActive) {
-                        val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        val compactPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp)
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(start = 12.dp, end = 12.dp, bottom = 72.dp)
+                                .padding(start = 8.dp, end = 8.dp, bottom = 68.dp)
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
                                 onClick = { imagePicker.launch("image/*") },
                                 enabled = !isExtractingPhotos,
                                 contentPadding = compactPadding,
-                                modifier = Modifier.height(38.dp),
+                                modifier = Modifier.height(36.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF16A34A),
                                     contentColor = Color.White,
                                 )
                             ) {
-                                Text("Mẫu từ ảnh", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                Text("Mẫu từ ảnh", fontSize = 11.8.sp, maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = { videoPicker.launch("video/*") },
                                 contentPadding = compactPadding,
-                                modifier = Modifier.height(38.dp),
+                                modifier = Modifier.height(36.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF2563EB),
                                     contentColor = Color.White,
                                 )
                             ) {
-                                Text("Chọn Video", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                Text("Chọn Video", fontSize = 11.8.sp, maxLines = 1, softWrap = false)
                             }
                             if (sourceMode != AppSourceMode.PC_WEBCAM) {
                                 Button(
                                     onClick = { sourceMode = AppSourceMode.PC_WEBCAM },
                                     contentPadding = compactPadding,
-                                    modifier = Modifier.height(38.dp),
+                                    modifier = Modifier.height(36.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFF7C3AED),
                                         contentColor = Color.White,
                                     )
                                 ) {
-                                    Text("Cam PC", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                    Text("Cam PC", fontSize = 11.8.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                             when (sourceMode) {
@@ -266,7 +263,7 @@ class MainActivity : ComponentActivity() {
                                     Button(
                                         onClick = { useFrontCamera = !useFrontCamera },
                                         contentPadding = compactPadding,
-                                        modifier = Modifier.height(38.dp),
+                                        modifier = Modifier.height(36.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Color(0xFF0F766E),
                                             contentColor = Color.White,
@@ -274,7 +271,7 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Text(
                                             if (useFrontCamera) "Cam sau" else "Cam trước",
-                                            fontSize = 12.5.sp,
+                                            fontSize = 11.8.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -335,12 +332,14 @@ class MainActivity : ComponentActivity() {
                             onConfirm = { name ->
                                 val packed = EmbeddingConverter.toByteArrayList(pendingPhotoResult.embeddings)
                                 val count = pendingPhotoResult.embeddings.size
+                                val avatar = pendingPhotoResult.avatarJpeg
                                 rootScope.launch {
                                     rootPersonDao.insert(
                                         PersonEntity(
                                             name = name,
                                             embedding = packed,
                                             sampleCount = count,
+                                            avatarJpeg = avatar,
                                         )
                                     )
                                 }
@@ -364,22 +363,22 @@ fun VideoTestScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val detector = remember { YuNetLiveDetector(context) }
-    val spoofDetector = remember { MiniFASNetSpoofDetector(context, useDualModel = true) }
-    val spoofSmoother = remember { SpoofTemporalSmoother(windowSize = 3, spoofVotesRequired = 2) }
-    val matchSmoother = remember { MatchTemporalSmoother(windowSize = 3, confirmVotesRequired = 2) }
-    val embedder = remember { SFaceEmbedder(context) }
-    val qualityEvaluator = remember { EnrollmentQualityEvaluator() }
-    val enrollController = remember { EnrollmentSessionController() }
-    val manualCaptureRequested = remember { AtomicBoolean(false) }
-    val thermalGovernor = remember { ThermalGovernor(context) }
-    val evalLogger = remember { EvalLogger(context) }
-    val metricsLogger = remember { MetricsConsoleLogger(mode = "VIDEO") }
-    val matchConfig = remember { MatchConfig(thresholdT = 0.6f, marginM = 0.05f, useMargin = true) }
+    val settings by AppSettingsStore.observe(context).collectAsState()
+    val latestSettings by rememberUpdatedState(settings)
+
+    val pipeline = remember {
+        FaceRecognitionPipeline(
+            context = context,
+            mode = "VIDEO",
+            initialUseGpu = settings.useGpuBackend,
+        )
+    }
 
     val db = remember { AppDatabase.getInstance(context) }
     val personDao = remember { db.personDao() }
+    val logDao = remember { db.recognitionLogDao() }
     val persons by personDao.getAllFlow().collectAsState(initial = emptyList())
+    val historyLogs by logDao.getRecentFlow(200).collectAsState(initial = emptyList())
     val gallery = remember(persons) {
         persons.mapNotNull { p ->
             val templates = EmbeddingConverter.toTemplates(p.embedding)
@@ -394,23 +393,20 @@ fun VideoTestScreen(
     }
     val latestGallery by rememberUpdatedState(gallery)
 
+    val initialThermal = remember { pipeline.currentThermal() }
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var detectResult by remember { mutableStateOf(DetectResult(emptyList(), 0, 0, 0.0)) }
+    var labeledFaces by remember { mutableStateOf<List<FaceOverlayItem>>(emptyList()) }
     var matchResult by remember { mutableStateOf<MatchResult?>(null) }
     var lastEmbedding by remember { mutableStateOf<FloatArray?>(null) }
     var lastEmbedMs by remember { mutableDoubleStateOf(0.0) }
     var spoofResult by remember { mutableStateOf<SpoofResult?>(null) }
     var qualityBadge by remember { mutableStateOf<String?>(null) }
     var qualityHint by remember { mutableStateOf<String?>(null) }
-    var livenessEnabled by remember { mutableStateOf(true) }
-    val latestLivenessEnabled by rememberUpdatedState(livenessEnabled)
-    var useGpuBackend by remember { mutableStateOf(false) }
-    val latestUseGpuBackend by rememberUpdatedState(useGpuBackend)
-    var activeBackendLabel by remember { mutableStateOf(embedder.activeBackend.label) }
+    var activeBackendLabel by remember { mutableStateOf(pipeline.activeBackendLabel) }
     var liveFps by remember { mutableDoubleStateOf(0.0) }
-    val initialThermal = remember { thermalGovernor.current() }
     var batteryTempC by remember { mutableFloatStateOf(initialThermal.batteryTempC) }
     var thermalMode by remember { mutableStateOf(initialThermal.displayLabel) }
     var showDebug by remember { mutableStateOf(true) }
@@ -418,8 +414,11 @@ fun VideoTestScreen(
     var evalSession by remember { mutableStateOf(EvalSession(condition = "C8_video")) }
     val latestEvalSession by rememberUpdatedState(evalSession)
     var pendingSamples by remember { mutableStateOf(listOf<FloatArray>()) }
+    var pendingAvatarJpeg by remember { mutableStateOf<ByteArray?>(null) }
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var showEvalDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var enrollUiState by remember { mutableStateOf(EnrollmentUiState()) }
@@ -428,8 +427,8 @@ fun VideoTestScreen(
         onEnrollmentActiveChanged(enrollUiState.isActive)
     }
 
-    // Tự động tạm dừng video khi đang mở hộp thoại để mọi thao tác UI mượt 100%
-    val effectivePaused = isPaused || showEnrollDialog || showListDialog || showEvalDialog || showLicenseDialog
+    val effectivePaused = isPaused || showEnrollDialog || showListDialog ||
+        showHistoryDialog || showSettingsDialog || showEvalDialog || showLicenseDialog
     val latestPaused by rememberUpdatedState(effectivePaused)
     val latestVideoWidth by rememberUpdatedState(videoWidth)
     val latestVideoHeight by rememberUpdatedState(videoHeight)
@@ -450,8 +449,8 @@ fun VideoTestScreen(
         videoWidth = 0
         videoHeight = 0
         detectResult = DetectResult(emptyList(), 0, 0, 0.0)
-        spoofSmoother.reset()
-        matchSmoother.reset()
+        labeledFaces = emptyList()
+        pipeline.resetTracking()
         spoofResult = null
         qualityBadge = null
         qualityHint = null
@@ -466,11 +465,10 @@ fun VideoTestScreen(
         playerController.setPaused(effectivePaused)
     }
 
-    // Cập nhật ngay kết quả so khớp khi danh bạ thay đổi (thêm/sửa/xóa), kể cả khi video đang tạm dừng
-    LaunchedEffect(gallery, lastEmbedding) {
+    LaunchedEffect(gallery, lastEmbedding, settings.thresholdT, settings.marginM) {
         val emb = lastEmbedding
         if (emb != null) {
-            matchResult = FaceMatcher.match(emb, gallery, matchConfig)
+            matchResult = FaceMatcher.match(emb, gallery, settings.toMatchConfig())
         }
     }
 
@@ -480,45 +478,19 @@ fun VideoTestScreen(
         onDispose {
             isDisposed.set(true)
             playerController.release()
-            // Giải phóng native trên luồng nền (đã khóa synchronized) để tránh chặn main thread hoặc race
-            Thread({
-                evalLogger.close()
-                qualityEvaluator.release()
-                spoofDetector.release()
-                detector.release()
-                embedder.release()
-            }, "video-cleanup").start()
+            Thread({ pipeline.release() }, "video-cleanup").start()
         }
     }
 
-    // Vòng phân tích chạy nền: tái sử dụng Bitmap/Mat + bỏ qua SFace khi khuôn mặt ít dịch chuyển (IoU)
     LaunchedEffect(videoUri) {
         var reusableBitmap: Bitmap? = null
         val rgbaMat = Mat()
         val bgrMat = Mat()
-        val frameTimestampsMs = ArrayDeque<Long>()
-
         var lastAnalyzedSeq = -1L
-        var framesSinceLastEmbed = Int.MAX_VALUE
-        var framesSinceLastSpoof = Int.MAX_VALUE
-        var consecutiveNoFaceFrames = 0
-        var consecutiveLowQualityFrames = 0
-        var lastPrimaryFace: FaceBox? = null
-        var cachedSpoofResult: SpoofResult? = null
-        var cachedMatchResult: MatchResult? = null
-        var cachedEmbedding: FloatArray? = null
-        var lastMatchedGallery: List<GalleryTemplate>? = null
-        var appliedUseGpu = false
 
         try {
             withContext(Dispatchers.Default) {
                 while (isActive && !isDisposed.get()) {
-                    val wantGpu = latestUseGpuBackend
-                    if (wantGpu != appliedUseGpu) {
-                        appliedUseGpu = wantGpu
-                        activeBackendLabel = embedder.switchMode(wantGpu).label
-                        framesSinceLastEmbed = Int.MAX_VALUE
-                    }
                     if (latestPaused) {
                         delay(80.milliseconds)
                         continue
@@ -531,10 +503,6 @@ fun VideoTestScreen(
                     }
 
                     val frameStartElapsed = SystemClock.elapsedRealtime()
-                    val thermal = thermalGovernor.current(frameStartElapsed)
-                    batteryTempC = thermal.batteryTempC
-                    thermalMode = thermal.displayLabel
-
                     val (sampleW, sampleH) = computeScaledVideoSize(latestVideoWidth, latestVideoHeight, maxSide = 480)
                     val targetBitmap = reusableBitmap
                     val bitmap = if (targetBitmap == null || targetBitmap.width != sampleW || targetBitmap.height != sampleH) {
@@ -553,261 +521,58 @@ fun VideoTestScreen(
                     }
                     lastAnalyzedSeq = currentSeq
 
-                    var resultToRelease: DetectResult? = null
+                    var minIntervalMs = 45L
                     try {
                         Utils.bitmapToMat(bitmap, rgbaMat)
                         Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
-                        val result = detector.detectBgr(bgrMat)
-                        resultToRelease = result
+                        val curSettings = latestSettings
+                        val out = pipeline.processBgrFrame(
+                            bgrMat = bgrMat,
+                            gallery = latestGallery,
+                            settings = curSettings,
+                            effectiveLivenessEnabled = curSettings.livenessEnabled,
+                            evalSession = latestEvalSession,
+                            nowElapsedMs = frameStartElapsed,
+                        )
+                        if (out != null) {
+                            minIntervalMs = out.minFrameIntervalMs
+                            detectResult = out.detectResult
+                            labeledFaces = out.labeledFaces
+                            matchResult = out.primaryMatch
+                            spoofResult = out.primarySpoof
+                            qualityBadge = out.primaryQualityBadge
+                            qualityHint = out.primaryQualityHint
+                            lastEmbedding = out.lastEmbedding
+                            lastEmbedMs = out.lastEmbedMs
+                            liveFps = out.fps
+                            batteryTempC = out.batteryTempC
+                            thermalMode = out.thermalDisplayLabel
+                            activeBackendLabel = out.activeBackendLabel
 
-                        if (enrollController.isSessionActive()) {
-                            val manualNow = manualCaptureRequested.getAndSet(false)
-                            val hasSingleFace = result.faces.size == 1 && result.bgrMat != null && result.firstFaceRow != null
-                            if (manualNow && hasSingleFace) {
-                                val livenessOk = if (latestLivenessEnabled) {
-                                    val liveSpoof = spoofSmoother.push(spoofDetector.predict(bgrMat, result.faces[0]))
-                                    spoofResult = liveSpoof
-                                    if (!liveSpoof.isReal) {
-                                        enrollUiState = enrollUiState.copy(
-                                            statusMessage = "${liveSpoof.warningText} — không thể lưu mẫu",
-                                            statusLevel = EnrollStatusLevel.WARNING,
-                                        )
-                                    }
-                                    liveSpoof.isReal
-                                } else {
-                                    true
-                                }
-                                if (livenessOk) {
-                                    val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
-                                    if (emb.embedding.isNotEmpty()) {
-                                        lastEmbedding = emb.embedding
-                                        lastEmbedMs = emb.embedMs
-                                        when (val committed = enrollController.tryCommitSample(emb.embedding, frameStartElapsed, enforceDiversity = false)) {
-                                            is EnrollFrameOutcome.Completed -> {
-                                                pendingSamples = committed.samples
-                                                enrollUiState = committed.uiState
-                                                showEnrollDialog = true
-                                            }
-                                            is EnrollFrameOutcome.InProgress -> enrollUiState = committed.uiState
-                                            is EnrollFrameOutcome.NeedEmbeddingForAutoCapture -> enrollUiState = committed.uiState
-                                        }
-                                    }
-                                }
-                            } else {
-                                val qResult = qualityEvaluator.evaluate(
-                                    bgrMat = bgrMat,
-                                    detectResult = result,
-                                    targetSlot = enrollController.currentSlot(),
-                                    baselinePose = enrollController.baselinePose(),
-                                    isRealCheck = if (latestLivenessEnabled) { mat, face ->
-                                        val liveSpoof = spoofSmoother.push(spoofDetector.predict(mat, face))
-                                        spoofResult = liveSpoof
-                                        liveSpoof.isReal
-                                    } else null,
-                                )
-                                when (val outcome = enrollController.onQualityEvaluated(qResult, frameStartElapsed)) {
-                                    is EnrollFrameOutcome.NeedEmbeddingForAutoCapture -> {
-                                        if (hasSingleFace) {
-                                            val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
-                                            if (emb.embedding.isNotEmpty()) {
-                                                lastEmbedding = emb.embedding
-                                                lastEmbedMs = emb.embedMs
-                                                when (val committed = enrollController.tryCommitSample(emb.embedding, frameStartElapsed)) {
-                                                    is EnrollFrameOutcome.Completed -> {
-                                                        pendingSamples = committed.samples
-                                                        enrollUiState = committed.uiState
-                                                        showEnrollDialog = true
-                                                    }
-                                                    is EnrollFrameOutcome.InProgress -> enrollUiState = committed.uiState
-                                                    is EnrollFrameOutcome.NeedEmbeddingForAutoCapture -> enrollUiState = committed.uiState
-                                                }
-                                            }
-                                        } else {
-                                            enrollUiState = outcome.uiState
-                                        }
-                                    }
-                                    is EnrollFrameOutcome.InProgress -> enrollUiState = outcome.uiState
-                                    is EnrollFrameOutcome.Completed -> {
-                                        pendingSamples = outcome.samples
-                                        enrollUiState = outcome.uiState
-                                        showEnrollDialog = true
+                            if (out.enrollUiState != null) {
+                                enrollUiState = out.enrollUiState
+                            }
+                            if (out.completedEnrollSamples != null) {
+                                pendingSamples = out.completedEnrollSamples
+                                pendingAvatarJpeg = out.completedEnrollAvatar
+                                showEnrollDialog = true
+                            }
+                            if (out.newHistoryLogs.isNotEmpty()) {
+                                scope.launch {
+                                    for (log in out.newHistoryLogs) {
+                                        logDao.insert(log)
                                     }
                                 }
                             }
-                            detectResult = result.copy(bgrMat = null, firstFaceRow = null)
-                        } else {
-                            var embedMs = 0.0
-                            val primaryFace = result.faces.firstOrNull()
-                            val currentGallery = latestGallery
-
-                            if (primaryFace != null && result.bgrMat != null && result.firstFaceRow != null) {
-                                val qVerdict = MatchQualityGate.evaluate(
-                                    faceWidth = primaryFace.width,
-                                    faceScore = primaryFace.score,
-                                    frameWidth = result.frameWidth,
-                                    frameHeight = result.frameHeight,
-                                )
-                                if (!qVerdict.isAcceptable) {
-                                    consecutiveLowQualityFrames++
-                                    if (consecutiveLowQualityFrames >= 3) {
-                                        spoofSmoother.reset()
-                                        matchSmoother.reset()
-                                        cachedSpoofResult = null
-                                        spoofResult = null
-                                        qualityBadge = qVerdict.badge
-                                        qualityHint = qVerdict.hint
-                                        lastPrimaryFace = null
-                                        cachedMatchResult = null
-                                        cachedEmbedding = null
-                                        lastEmbedding = null
-                                        lastEmbedMs = 0.0
-                                        framesSinceLastEmbed = Int.MAX_VALUE
-                                        framesSinceLastSpoof = Int.MAX_VALUE
-                                    }
-                                } else {
-                                    consecutiveNoFaceFrames = 0
-                                    consecutiveLowQualityFrames = 0
-                                    qualityBadge = null
-                                    qualityHint = null
-
-                                    val prevFace = lastPrimaryFace
-                                    val faceShifted = prevFace == null ||
-                                        computeFaceIoU(prevFace, primaryFace) < FACE_IOU_RESET_THRESHOLD
-
-                                    val smoothedSpoof = if (latestLivenessEnabled) {
-                                        val spoofInterval = if (thermal.label == "COOL") 2 else 3
-                                        val shouldRunSpoof = cachedSpoofResult == null ||
-                                            !cachedSpoofResult.isReal ||
-                                            faceShifted ||
-                                            framesSinceLastSpoof >= spoofInterval
-                                        if (shouldRunSpoof) {
-                                            framesSinceLastSpoof = 1
-                                            spoofSmoother.push(spoofDetector.predict(result.bgrMat, primaryFace))
-                                                .also { cachedSpoofResult = it }
-                                        } else {
-                                            framesSinceLastSpoof++
-                                            cachedSpoofResult
-                                        }
-                                    } else {
-                                        cachedSpoofResult = null
-                                        framesSinceLastSpoof = Int.MAX_VALUE
-                                        null
-                                    }
-                                    spoofResult = smoothedSpoof
-
-                                    if (smoothedSpoof != null && !smoothedSpoof.isReal) {
-                                        matchSmoother.reset()
-                                        lastPrimaryFace = primaryFace
-                                        cachedMatchResult = null
-                                        cachedEmbedding = null
-                                        lastEmbedding = null
-                                        lastEmbedMs = 0.0
-                                        framesSinceLastEmbed = Int.MAX_VALUE
-                                    } else {
-                                        // Không reset matchSmoother khi mặt dịch nhẹ — chỉ re-embed để giữ mượt tên người đã khớp
-                                        val prevEmbedding = cachedEmbedding
-                                        val needConfirm = matchSmoother.needsConfirmation(cachedMatchResult)
-                                        val shouldRunEmbed = cachedMatchResult == null ||
-                                            prevEmbedding == null ||
-                                            faceShifted ||
-                                            needConfirm ||
-                                            framesSinceLastEmbed >= thermal.embedIntervalFrames
-
-                                        if (shouldRunEmbed) {
-                                            val emb = embedder.extract(result.bgrMat, result.firstFaceRow)
-                                            if (emb.embedding.isNotEmpty()) {
-                                                cachedEmbedding = emb.embedding
-                                                lastEmbedding = emb.embedding
-                                                cachedMatchResult = matchSmoother.push(
-                                                    FaceMatcher.match(emb.embedding, currentGallery, matchConfig)
-                                                )
-                                                lastMatchedGallery = currentGallery
-                                                embedMs = emb.embedMs
-                                                lastEmbedMs = emb.embedMs
-                                                framesSinceLastEmbed = 1
-                                            }
-                                        } else {
-                                            framesSinceLastEmbed++
-                                            if (currentGallery !== lastMatchedGallery) {
-                                                matchSmoother.reset()
-                                                cachedMatchResult = matchSmoother.push(
-                                                    FaceMatcher.match(prevEmbedding, currentGallery, matchConfig)
-                                                )
-                                                lastMatchedGallery = currentGallery
-                                            }
-                                        }
-                                        lastPrimaryFace = primaryFace
-                                    }
-                                }
-                            } else {
-                                consecutiveNoFaceFrames++
-                                consecutiveLowQualityFrames = 0
-                                if (consecutiveNoFaceFrames >= 3) {
-                                    spoofSmoother.reset()
-                                    matchSmoother.reset()
-                                    cachedSpoofResult = null
-                                    spoofResult = null
-                                    qualityBadge = null
-                                    qualityHint = null
-                                    lastPrimaryFace = null
-                                    cachedMatchResult = null
-                                    cachedEmbedding = null
-                                    lastEmbedding = null
-                                    lastEmbedMs = 0.0
-                                    framesSinceLastEmbed = Int.MAX_VALUE
-                                    framesSinceLastSpoof = Int.MAX_VALUE
-                                }
-                            }
-
-                            val uiDetectResult = result.copy(bgrMat = null, firstFaceRow = null)
-                            detectResult = uiDetectResult
-                            matchResult = cachedMatchResult
-
-                            evalLogger.logFrame(
-                                session = latestEvalSession,
-                                detectResult = uiDetectResult,
-                                embedMs = embedMs,
-                                matchResult = cachedMatchResult,
-                            )
-
-                            val nowElapsed = SystemClock.elapsedRealtime()
-                            frameTimestampsMs.addLast(nowElapsed)
-                            while (frameTimestampsMs.size > 2 && nowElapsed - frameTimestampsMs.first() > 1000L) {
-                                frameTimestampsMs.removeFirst()
-                            }
-                            if (frameTimestampsMs.size >= 2) {
-                                val spanMs = frameTimestampsMs.last() - frameTimestampsMs.first()
-                                if (spanMs > 0L) {
-                                    liveFps = (frameTimestampsMs.size - 1) * 1000.0 / spanMs.toDouble()
-                                }
-                            }
-
-                            metricsLogger.maybeLog(
-                                nowElapsedMs = nowElapsed,
-                                fps = liveFps,
-                                detectResult = uiDetectResult,
-                                spoofResult = cachedSpoofResult,
-                                livenessEnabled = latestLivenessEnabled,
-                                embedMs = lastEmbedMs,
-                                backendLabel = embedder.activeBackend.label,
-                                matchResult = cachedMatchResult,
-                                qualityBadge = qualityBadge,
-                                tempC = thermal.batteryTempC,
-                                thermalDisplayLabel = thermal.displayLabel,
-                                gallerySize = currentGallery.size,
-                                thresholdT = matchConfig.thresholdT,
-                            )
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.e("VideoMode", "Analyze frame failed", e)
-                    } finally {
-                        resultToRelease?.firstFaceRow?.release()
                     }
 
                     val elapsed = SystemClock.elapsedRealtime() - frameStartElapsed
-                    val sleepMs = max(0L, thermal.minFrameIntervalMs - elapsed)
+                    val sleepMs = max(0L, minIntervalMs - elapsed)
                     if (sleepMs > 0L) {
                         delay(sleepMs.milliseconds)
                     }
@@ -872,12 +637,12 @@ fun VideoTestScreen(
                         isMatch = matchResult?.isMatch,
                         isSpoof = spoofResult?.isReal == false,
                         fitInside = true,
+                        labeledFaces = labeledFaces,
                     )
                 }
             }
         }
 
-        // Gradient nhẹ mép trên & dưới giúp HUD rõ ràng
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -905,24 +670,20 @@ fun VideoTestScreen(
             EnrollmentGuideOverlay(
                 state = enrollUiState,
                 showMetrics = showDebug,
-                onManualCapture = {
-                    manualCaptureRequested.set(true)
-                },
+                onManualCapture = { pipeline.requestManualCapture() },
                 onSkipSlot = {
-                    when (val outcome = enrollController.skipCurrentSlot(SystemClock.elapsedRealtime())) {
-                        is EnrollFrameOutcome.Completed -> {
-                            pendingSamples = outcome.samples
-                            enrollUiState = outcome.uiState
-                            showEnrollDialog = true
-                        }
-                        is EnrollFrameOutcome.InProgress -> enrollUiState = outcome.uiState
-                        is EnrollFrameOutcome.NeedEmbeddingForAutoCapture -> enrollUiState = outcome.uiState
+                    val (state, completed, avatar) = pipeline.skipCurrentEnrollSlot()
+                    enrollUiState = state
+                    if (completed != null) {
+                        pendingSamples = completed
+                        pendingAvatarJpeg = avatar
+                        showEnrollDialog = true
                     }
                 },
                 onCancel = {
-                    manualCaptureRequested.set(false)
-                    enrollUiState = enrollController.cancel()
+                    enrollUiState = pipeline.cancelEnroll()
                     pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
                 },
             )
         } else {
@@ -933,20 +694,18 @@ fun VideoTestScreen(
                 spoofResult = spoofResult,
                 qualityBadge = qualityBadge,
                 qualityHint = qualityHint,
-                livenessEnabled = livenessEnabled,
+                livenessEnabled = settings.livenessEnabled,
                 onToggleLiveness = {
-                    val next = !livenessEnabled
-                    livenessEnabled = next
-                    if (!next) {
-                        spoofSmoother.reset()
-                        spoofResult = null
-                    }
+                    val next = !settings.livenessEnabled
+                    AppSettingsStore.update(context) { it.copy(livenessEnabled = next) }
+                    if (!next) spoofResult = null
                 },
-                useGpuBackend = useGpuBackend,
+                useGpuBackend = settings.useGpuBackend,
                 activeBackendLabel = activeBackendLabel,
                 onToggleComputeMode = {
-                    useGpuBackend = !useGpuBackend
-                    activeBackendLabel = if (useGpuBackend) "Đang chuyển GPU..." else "Đang chuyển CPU..."
+                    val next = !settings.useGpuBackend
+                    AppSettingsStore.update(context) { it.copy(useGpuBackend = next) }
+                    activeBackendLabel = if (next) "Đang chuyển GPU..." else "Đang chuyển CPU..."
                 },
                 fps = liveFps,
                 batteryTempC = batteryTempC,
@@ -963,10 +722,14 @@ fun VideoTestScreen(
                         }
                     }
                 },
-                onResetSamples = { pendingSamples = emptyList() },
+                onResetSamples = {
+                    pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
+                },
                 onStartGuidedEnroll = {
                     pendingSamples = emptyList()
-                    enrollUiState = enrollController.start(SystemClock.elapsedRealtime())
+                    pendingAvatarJpeg = null
+                    enrollUiState = pipeline.startGuidedEnroll()
                 },
                 galleryCount = pendingSamples.size,
                 modifier = Modifier.align(Alignment.TopStart),
@@ -974,8 +737,11 @@ fun VideoTestScreen(
 
             CameraBottomDock(
                 personCount = persons.size,
+                historyCount = historyLogs.size,
                 evalSession = evalSession,
                 onOpenList = { showListDialog = true },
+                onOpenHistory = { showHistoryDialog = true },
+                onOpenSettings = { showSettingsDialog = true },
                 onOpenEval = { showEvalDialog = true },
                 onOpenLicense = { showLicenseDialog = true },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -986,10 +752,27 @@ fun VideoTestScreen(
             LicenseDialog(onDismiss = { showLicenseDialog = false })
         }
 
+        if (showSettingsDialog) {
+            SettingsDialog(
+                settings = settings,
+                onUpdate = { transform -> AppSettingsStore.update(context, transform) },
+                onReset = { AppSettingsStore.resetDefaults(context) },
+                onDismiss = { showSettingsDialog = false },
+            )
+        }
+
+        if (showHistoryDialog) {
+            HistoryDialog(
+                logs = historyLogs,
+                onClearAll = { scope.launch { logDao.clearAll() } },
+                onDismiss = { showHistoryDialog = false },
+            )
+        }
+
         if (showEvalDialog) {
             EvalControlDialog(
                 currentSession = evalSession,
-                logPath = evalLogger.file.name,
+                logPath = pipeline.evalLogFileName,
                 onUpdateAndClose = { updated ->
                     evalSession = updated
                     showEvalDialog = false
@@ -1004,20 +787,24 @@ fun VideoTestScreen(
                 onDismiss = {
                     showEnrollDialog = false
                     pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
                 },
                 onConfirm = { name ->
                     val packedTemplates = EmbeddingConverter.toByteArrayList(pendingSamples)
                     val count = pendingSamples.size
+                    val avatar = pendingAvatarJpeg
                     scope.launch {
                         personDao.insert(
                             PersonEntity(
                                 name = name,
                                 embedding = packedTemplates,
                                 sampleCount = count,
+                                avatarJpeg = avatar,
                             )
                         )
                     }
                     pendingSamples = emptyList()
+                    pendingAvatarJpeg = null
                     showEnrollDialog = false
                 },
             )

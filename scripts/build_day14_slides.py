@@ -86,7 +86,7 @@ def add_header(slide, title: str, subtitle: str, slide_num: int):
     nt = slide.shapes.add_textbox(Inches(11.8), Inches(7.12), Inches(1.0), Inches(0.3))
     ntf = nt.text_frame
     np_ = ntf.paragraphs[0]
-    np_.text = f"{slide_num} / 10"
+    np_.text = f"{slide_num} / 11"
     np_.alignment = PP_ALIGN.RIGHT
     np_.font.name = FONT_NAME
     np_.font.size = Pt(10)
@@ -227,11 +227,11 @@ def build_presentation():
     sp.font.color.rgb = RGBColor(0xCB, 0xD5, 0xE1)
 
     pills = [
-        "Kotlin + Jetpack Compose",
-        "CameraX 1.4.1",
+        "Kotlin + Compose",
+        "CameraX + Room v2",
         "OpenCV 4.14.0",
-        "YuNet + SFace (ONNX)",
-        "Room DB 2.7.0",
+        "ONNX Runtime 1.32",
+        "YuNet · SFace · FAS",
     ]
     x = Inches(0.8)
     for text in pills:
@@ -256,7 +256,7 @@ def build_presentation():
     meta = s1.shapes.add_textbox(Inches(0.8), Inches(6.2), Inches(11.6), Inches(0.7))
     mtf = meta.text_frame
     mp = mtf.paragraphs[0]
-    mp.text = "Thiết bị kiểm thử: OPPO CPH2325 (MT6765G, Android 13) & Pixel 7 AVD (Webcam0)   |   25/12/2026"
+    mp.text = "Thiết bị kiểm thử: OPPO CPH2325 (MT6765G) · XVN (Android 15) · Pixel 7 AVD   |   30/12/2026"
     mp.font.name = FONT_NAME
     mp.font.size = Pt(12.5)
     mp.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
@@ -612,38 +612,63 @@ def build_presentation():
     np.font.color.rgb = SLATE_TEXT
 
     # ------------------------------------------------------------------
-    # SLIDE 10: LIMITATIONS, ROADMAP & DEMO
+    # SLIDE 10: POST-DAY 15 UPGRADES & R8 / XVN VERIFICATION
+    # ------------------------------------------------------------------
+    s10_up = prs.slides.add_slide(blank)
+    add_header(s10_up, "9. Nâng cấp Mở rộng & Kiến trúc Hoàn thiện", "Các cải tiến kỹ thuật bổ sung sau mốc Ngày 15 (tất cả chạy 100% on-device)", 10)
+
+    add_card(s10_up, Inches(0.55), Inches(1.32), Inches(6.05), Inches(5.55), fill_color=WHITE, border_color=BLUE)
+    add_section_title(s10_up, Inches(0.8), Inches(1.52), Inches(5.55), "AI, An toàn & Trải nghiệm Ứng dụng", BLUE, 15.5)
+    add_bullets(s10_up, Inches(0.8), Inches(1.98), Inches(5.55), Inches(4.7), [
+        ("Chống giả mạo thụ động (MiniFASNetV2 + V1SE)", "Kết hợp 2 góc crop (2.7× và 4.0×) + làm mượt 3 frame + cache 2–3 frame; chặn ảnh in/màn hình và chặn đăng ký giả."),
+        ("Đăng ký 5 góc tự động + Ảnh đại diện 96×96", "Lọc mờ (Laplacian), độ sáng, ước lượng yaw/pitch từ 5 landmarks, chống trùng mẫu (cosine ≤ 0.97) và lưu avatar Room DB v2."),
+        ("Nhận diện đa mặt (1–3 người) + Chống nháy", "Gắn nhãn tên + điểm cosine trên từng khung mặt; MatchQualityGate lọc mặt xa + MatchTemporalSmoother 2/3 frame có hysteresis."),
+        ("Cài đặt trực tiếp & Lịch sử điểm danh CSV", "Chỉnh ngưỡng T/M, khoảng cách, số mặt, Liveness, CPU/GPU ngay trên UI; lưu lịch sử Room DB + xuất attendance_history.csv."),
+        ("Đa nguồn & Thiết bị 0 camera (XVN)", "Hỗ trợ CameraX (trước/sau), Chọn Video, Mẫu từ ảnh, Cam PC (adb reverse 127.0.0.1:8080), đo nhiệt SoC sysfs & log terminal."),
+    ], font_size=11.3, space_after=8)
+
+    add_card(s10_up, Inches(6.83), Inches(1.32), Inches(5.95), Inches(5.55), fill_color=BLUE_BG, border_color=SKY)
+    add_section_title(s10_up, Inches(7.08), Inches(1.52), Inches(5.45), "Số đo Thực tế sau Nâng cấp (Kiến trúc & R8)", NAVY, 15.5)
+    add_bullets(s10_up, Inches(7.08), Inches(1.98), Inches(5.45), Inches(4.7), [
+        ("Kiến trúc FaceRecognitionPipeline hợp nhất", "Gộp pipeline dùng chung cho Camera / Video / Cam PC (~500 dòng trùng lặp được loại bỏ), khóa synchronized an toàn tài nguyên native."),
+        ("ONNX Runtime 1.32.0 (CPU XNNPACK vs NNAPI)", "Trên OPPO MT6765G: ORT-XNNPACK p95 = 128.6 ms (khớp OpenCV cosine 1.000000), nhanh hơn 16× so với PowerVR NNAPI (1.899,8 ms)."),
+        ("Tối ưu R8 / ProGuard + ARM ABI (Release)", "Dung lượng app-release.apk giảm từ 335.37 MB → 139.85 MB (-58.3%), giữ đủ x86_64 trên debug cho Emulator."),
+        ("Xác minh Release trên XVN (Android 15)", "Chạy ổn định không crash dưới R8: OpenCV + ORT-XNNPACK + 2 model MiniFASNet + Room DB v2; nhiệt 57.4°C (SoC COOL), RAM 172.8 MB."),
+        ("Chất lượng kiểm thử", "21/21 unit tests PASS (FaceMatcher, QualityGate, TemporalSmoother, SmartEnroll, MiniFASNet, Settings, HistoryThrottle)."),
+    ], font_size=11.3, space_after=8)
+
+    # ------------------------------------------------------------------
+    # SLIDE 11: LIMITATIONS, ROADMAP & DEMO
     # ------------------------------------------------------------------
     s10 = prs.slides.add_slide(blank)
-    add_header(s10, "9. Hạn chế, Hướng phát triển & Kịch bản Demo", "Ghi nhận trung thực giới hạn hiện tại và lộ trình cải thiện sau MVP", 10)
+    add_header(s10, "10. Hạn chế, Hướng phát triển & Kịch bản Demo", "Ghi nhận trung thực giới hạn hiện tại và nội dung trình diễn thực tế", 11)
 
     add_card(s10, Inches(0.55), Inches(1.35), Inches(6.05), Inches(5.45), fill_color=RED_BG, border_color=RED)
     add_section_title(s10, Inches(0.8), Inches(1.55), Inches(5.55), "Hạn chế chính (Báo cáo trung thực)", RED, 15.5)
     add_bullets(s10, Inches(0.8), Inches(2.0), Inches(5.55), Inches(4.5), [
-        ("Cỡ mẫu nhỏ (solo)", "Chỉ gồm 2 ID trong Room DB và một số impostor giả lập qua màn hình phụ; chưa suy rộng ra quần thể lớn."),
-        ("Chưa tách Calibration / Test", "Ngưỡng T = 0.60 được chọn và báo cáo trên cùng tập eval_log_day10.csv (nguy cơ lạc quan nhẹ)."),
+        ("Cỡ mẫu nhỏ (solo)", "Tập log chuẩn Day 10–13 gồm 2 ID trong Room DB; cần mở rộng ≥5–10 người thật và tách độc lập Calibration / Test."),
         ("Thiếu log CSV lớn cho C2 / C3", "Ánh sáng yếu và góc nghiêng sâu mới kiểm tra định tính, chưa thu đủ số frame riêng biệt."),
-        ("Không có chống giả mạo (Liveness)", "Có thể bị qua mặt bằng ảnh chụp hoặc video phát trên màn hình điện thoại khác."),
-        ("Similarity chưa Calibration", "Điểm cosine nằm trong [-1, 1], không mang ý nghĩa xác suất %."),
-        ("Giới hạn CPU MT6765G", "FP32 trên CPU Cortex-A53 giới hạn tốc độ quanh ~5.9 FPS và nền nhiệt ~44°C."),
-    ], font_size=11.8, space_after=8)
+        ("Giới hạn Passive Liveness (1 camera RGB)", "MiniFASNetV2+V1SE chặn tốt ảnh in/màn hình cơ bản trên máy thật, nhưng chưa chống mặt nạ 3D, màn hình siêu nét hoặc domain shift trên webcam laptop."),
+        ("Similarity chưa Calibration", "Điểm cosine nằm trong [-1, 1], không mang ý nghĩa xác suất % (tuân thủ nghiêm TC4)."),
+        ("Giới hạn phần cứng MT6765G", "GPU PowerVR GE8320 không tăng tốc được SFace qua NNAPI (chậm hơn CPU 16×) nên mặc định giữ ORT-XNNPACK CPU."),
+    ], font_size=11.5, space_after=8)
 
     add_card(s10, Inches(6.83), Inches(1.35), Inches(5.95), Inches(2.65), fill_color=WHITE, border_color=BLUE)
     add_section_title(s10, Inches(7.08), Inches(1.53), Inches(5.45), "Hướng phát triển tiếp theo", BLUE, 15)
     add_bullets(s10, Inches(7.08), Inches(1.95), Inches(5.45), Inches(1.9), [
-        ("Tăng tốc phần cứng", "Dùng model lượng tử hóa INT8 hoặc chuyển sang LiteRT / ONNX Runtime Mobile có NNAPI / GPU delegate để đạt ≥10–15 FPS."),
-        ("Đánh giá chuẩn hóa", "Mở rộng ≥5–10 người thật, tách độc lập tập Calibration & Test, bổ sung CSV riêng cho C2 & C3."),
-        ("An toàn sinh trắc", "Bổ sung liveness nhẹ (chớp mắt / xoay đầu bằng 5 landmarks) trước khi mở khóa."),
-    ], font_size=11.5, space_after=6)
+        ("Lượng tử hóa INT8 / NPU", "Chuyển SFace sang INT8 QDQ để tận dụng NPU trên các SoC đời mới, đẩy tốc độ lên ≥15–20 FPS."),
+        ("Đánh giá chuẩn hóa", "Thu thập thêm dữ liệu ≥10 người thật, tách tập Calibration & Test, bổ sung CSV riêng cho C2, C3 và bài test spoof chuẩn."),
+        ("Liveness kết hợp chủ động", "Bổ sung kiểm tra chớp mắt / quay đầu theo yêu cầu ngẫu nhiên (Active Liveness) kết hợp MiniFASNet."),
+    ], font_size=11.3, space_after=6)
 
     add_card(s10, Inches(6.83), Inches(4.2), Inches(5.95), Inches(2.6), fill_color=NAVY, border_color=SKY)
-    add_section_title(s10, Inches(7.08), Inches(4.38), Inches(5.45), "Nội dung Video Demo (Emulator + OPPO thật)", SKY, 15)
+    add_section_title(s10, Inches(7.08), Inches(4.38), Inches(5.45), "Nội dung Video Demo (OPPO · AVD · XVN)", SKY, 15)
     add_bullets(s10, Inches(7.08), Inches(4.8), Inches(5.45), Inches(1.85), [
-        "1. Khởi chạy app & phát hiện mặt live (YuNet BBox).",
-        "2. Đăng ký người dùng mới (3–5 mẫu) lưu vào Room DB.",
-        "3. Nhận diện đúng tên + hiển thị \"Tương đồng (cosine)\" (không %).",
-        "4. Kiểm tra người lạ trả \"Unknown\" + mở màn hình License.",
-    ], font_size=11.5, color=RGBColor(0xE2, 0xE8, 0xF0), space_after=6)
+        "1. Phát hiện & nhận diện đa mặt (nhãn tên + cosine, không %).",
+        "2. Đăng ký 5 góc tự động → xem Danh bạ có ảnh đại diện 96×96.",
+        "3. Mở Cài đặt (T/M/khoảng cách), Lịch sử điểm danh & xuất CSV.",
+        "4. Kiểm tra người lạ (Unknown), Anti-Spoofing & màn hình License.",
+    ], font_size=11.3, color=RGBColor(0xE2, 0xE8, 0xF0), space_after=6)
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(OUT_PATH))

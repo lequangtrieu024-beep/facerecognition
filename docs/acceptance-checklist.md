@@ -21,13 +21,17 @@
 
 ---
 
-## 2. Hạng mục nâng cấp P1 đã hoàn thành (Ngày 15)
+## 2. Hạng mục nâng cấp P1 & Mở rộng sau Ngày 15 (Đã hoàn thành & Kiểm chứng)
 
-- [x] **Hiển thị FPS thời gian thực trên HUD** (`liveFps` trong `CameraPreviewScreen.kt` & `RecognitionOverlayPanel.kt`).
-- [x] **Nút xóa & đổi tên người dùng trong Danh bạ** (`PersonListDialog` trong `EnrollAndListDialogs.kt`).
-- [x] **Đăng ký 5 mẫu có hướng dẫn theo 5 góc mặt** (`Nhìn thẳng · Quay trái · Quay phải · Ngẩng lên · Cúi xuống`) kèm 5 thẻ tiến độ + nút **Hủy**.
-- [x] **So khớp đa mẫu (`Multi-template Max Cosine`):** Lưu riêng cả 5 vector L2 trong Room DB (`EmbeddingConverter.toByteArrayList` / `toTemplates`, tương thích ngược 100% với bản ghi 1 vector cũ) và lấy điểm `max` trong 5 mẫu của từng người khi so khớp (`FaceMatcher.kt`), giúp ổn định hơn khi thay đổi góc mặt hoặc biểu cảm nhẹ mà vẫn giữ chặt `T = 0.60, M = 0.05`.
-- [x] **Kiểm tra vệ sinh mã nguồn & Unit Test:** `0` dòng `TODO`/`FIXME` tồn đọng trong `app/src/main/java/`; **8/8 unit tests PASS** (`FaceMatcherTest.kt`, `ExampleUnitTest.kt`).
+- [x] **Hiển thị FPS thời gian thực & điều khiển trực quan trên HUD** (`liveFps`, nút `Tắt/Bật` Liveness, `CPU ↔ GPU`, `Cam trước ↔ Cam sau`).
+- [x] **Đăng ký 5 góc tự động thông minh (`Smart Enrollment`):** Bộ lọc chất lượng (1 mặt, độ nét Laplacian, độ sáng, kích thước), ước lượng góc quay yaw/pitch từ 5 landmarks có hiệu chuẩn tư thế thẳng, chống trùng mẫu (`cosine <= 0.97`), tự động cắt **ảnh đại diện 96×96 JPEG** lưu vào Room DB v2 (`MIGRATION_1_2`).
+- [x] **Nhận diện đồng thời 1–3 khuôn mặt & nhãn trên khung (`FaceOverlay`):** Gắn tên + điểm cosine thô (chuẩn TC4, không `%`) trực tiếp phía trên từng khung mặt; lọc mặt quá xa (`MatchQualityGate`) + chốt `2/3` frame kèm hysteresis (`MatchTemporalSmoother`).
+- [x] **Chống giả mạo thụ động (`MiniFASNetV2 + V1SE`, Apache-2.0):** Đủ hồ sơ `docs/licenses/minifasnet/` (LICENSE, SOURCE.txt, SHA256SUMS khớp 100%), làm mượt 3 frame + cache nhịp 2–3 frame.
+- [x] **ONNX Runtime Android `1.32.0` (MIT) & Đo đối chiếu CPU vs GPU/NNAPI:** Tích hợp `ORT-XNNPACK` (mặc định) và nút chuyển trực tiếp `ORT-NNAPI-FP16`; đo đối chiếu trên OPPO CPH2325 (`docs/eval/gpu-ort-benchmark.md`).
+- [x] **Cài đặt trực tiếp trên app (`SettingsDialog`) & Lịch sử điểm danh (`HistoryDialog`):** Chỉnh ngưỡng `T/M`, khoảng cách tối thiểu, số mặt (`1–3`), Liveness, CPU/GPU lưu qua `SharedPreferences`; tự ghi lịch sử khớp/giả mạo vào bảng `recognition_logs` và xuất `attendance_history.csv`.
+- [x] **Hỗ trợ thiết bị 0 camera (`XVN`), `Chọn Video`, `Mẫu từ ảnh`, `Cam PC` (`adb reverse`) & Log Terminal:** Kèm `scripts/pc_webcam_bridge.py`, `scripts/watch_metrics.py`, và đo nhiệt SoC qua `/sys/class/thermal/thermal_zone*` (đã xác minh trực tiếp trên XVN: `57.4°C SoC COOL`, `TOTAL PSS 172.8 MB`).
+- [x] **Tái cấu trúc kiến trúc (`FaceRecognitionPipeline.kt`) & Tối ưu R8/ProGuard:** Gộp pipeline dùng chung cho cả 3 chế độ; bật `isMinifyEnabled = true`, `isShrinkResources = true`, giữ ARM ABI trên bản release → giảm `app-release.apk` từ **`335.37 MB` → `139.85 MB` (`-58.3%`)** và chạy không crash trên XVN.
+- [x] **Kiểm tra vệ sinh mã nguồn & Unit Test:** `0` lỗi IDE, `0` dòng `TODO`/`FIXME`; **21/21 unit tests PASS** (`FaceMatcherTest`, `EnrollmentControllerTest`, `MiniFASNetSpoofDetectorTest`, `ExampleUnitTest`).
 
 ---
 

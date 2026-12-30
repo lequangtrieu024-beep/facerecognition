@@ -12,6 +12,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * 5 điểm mốc khuôn mặt từ YuNet (hệ tọa độ ảnh gốc).
+ */
 data class FaceLandmarks(
     val rightEyeX: Float,
     val rightEyeY: Float,
@@ -40,8 +43,23 @@ data class DetectResult(
     val frameHeight: Int,
     val detectMs: Double,
     val bgrMat: Mat? = null,
-    val firstFaceRow: Mat? = null
-)
+    val firstFaceRow: Mat? = null,
+    val faceRows: List<Mat> = emptyList(),
+) {
+    /**
+     * Giải phóng an toàn tất cả Mat hàng khuôn mặt (tránh giải phóng trùng firstFaceRow).
+     */
+    fun releaseRows() {
+        val released = HashSet<Mat>(faceRows.size + 1)
+        for (row in faceRows) {
+            if (released.add(row)) row.release()
+        }
+        val first = firstFaceRow
+        if (first != null && released.add(first)) {
+            first.release()
+        }
+    }
+}
 
 class YuNetLiveDetector(
     context: Context,
@@ -49,7 +67,8 @@ class YuNetLiveDetector(
     scoreThreshold: Float = 0.65f,
     nmsThreshold: Float = 0.3f,
     topK: Int = 5000,
-    private val maxInputSide: Int = 416
+    private val maxInputSide: Int = 416,
+    private val maxTrackedRows: Int = 3,
 ) {
     private val lock = Any()
     private var isReleased = false
@@ -80,8 +99,8 @@ class YuNetLiveDetector(
 
     /**
      * Phát hiện khuôn mặt trực tiếp trên ảnh BGR.
-     * Tự động thu nhỏ đầu vào theo [maxInputSide] (VD: 480x640 -> 240x320, giảm ~4 lần số pixel)
-     * rồi quy đổi ngược bbox và 5 landmarks về hệ tọa độ ảnh gốc để SFace alignCrop chính xác.
+     * Tự động thu nhỏ đầu vào theo [maxInputSide], sắp xếp khuôn mặt theo diện tích giảm dần
+     * (gần/lớn nhất lên đầu) và quy đổi ngược bbox + 5 landmarks cho tối đa [maxTrackedRows] mặt.
      */
     fun detectBgr(inputBgr: Mat): DetectResult = synchronized(lock) {
         if (isReleased) return DetectResult(emptyList(), inputBgr.cols(), inputBgr.rows(), 0.0)
@@ -134,29 +153,13 @@ class YuNetLiveDetector(
         val invScaleY = origH.toFloat() / detH.toFloat()
 
         val rowCount = facesMat.rows()
-        val results = ArrayList<FaceBox>(rowCount)
-        var firstRow: Mat? = null
+        val parsed = ArrayList<Pair<FaceBox, Int>>(rowCount)
+        val faceRows = ArrayList<Mat>(min(rowCount, maxTrackedRows))
 
         if (rowCount > 0) {
             val cols = facesMat.cols() // 15 cột: [x, y, w, h, 5*(lx, ly), score]
             val allData = FloatArray(rowCount * cols)
             facesMat.get(0, 0, allData)
-
-            // Quy đổi ngược bbox + 5 landmarks của khuôn mặt đầu tiên về tọa độ ảnh gốc cho SFace
-            if (cols >= 15) {
-                val scaledFirst = FloatArray(cols)
-                for (c in 0 until 14) {
-                    val factor = if (c % 2 == 0) invScaleX else invScaleY
-                    scaledFirst[c] = allData[c] * factor
-                }
-                scaledFirst[14] = allData[14]
-                for (c in 15 until cols) {
-                    scaledFirst[c] = allData[c]
-                }
-                firstRow = Mat(1, cols, CvType.CV_32FC1).apply {
-                    put(0, 0, scaledFirst)
-                }
-            }
 
             for (i in 0 until rowCount) {
                 val base = i * cols
@@ -181,17 +184,44 @@ class YuNetLiveDetector(
                 } else {
                     null
                 }
-                results.add(FaceBox(x, y, bw, bh, score, landmarks))
+                parsed.add(FaceBox(x, y, bw, bh, score, landmarks) to i)
+            }
+
+            // Sắp xếp mặt lớn nhất (gần camera nhất) lên đầu
+            parsed.sortByDescending { (box, _) -> box.width * box.height }
+
+            if (cols >= 15) {
+                val limit = min(parsed.size, maxTrackedRows)
+                for (rank in 0 until limit) {
+                    val srcIdx = parsed[rank].second
+                    val base = srcIdx * cols
+                    val scaledRow = FloatArray(cols)
+                    for (c in 0 until 14) {
+                        val factor = if (c % 2 == 0) invScaleX else invScaleY
+                        scaledRow[c] = allData[base + c] * factor
+                    }
+                    scaledRow[14] = allData[base + 14]
+                    for (c in 15 until cols) {
+                        scaledRow[c] = allData[base + c]
+                    }
+                    faceRows.add(
+                        Mat(1, cols, CvType.CV_32FC1).apply {
+                            put(0, 0, scaledRow)
+                        }
+                    )
+                }
             }
         }
 
+        val sortedFaces = parsed.map { it.first }
         return DetectResult(
-            faces = results,
+            faces = sortedFaces,
             frameWidth = origW,
             frameHeight = origH,
             detectMs = elapsedMs,
             bgrMat = inputBgr,
-            firstFaceRow = firstRow
+            firstFaceRow = faceRows.firstOrNull(),
+            faceRows = faceRows,
         )
     }
 
