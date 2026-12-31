@@ -7,8 +7,6 @@ import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceRecognizerSF
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.sqrt
 
 data class EmbeddingResult(
@@ -55,7 +53,7 @@ class SFaceEmbedder(
         get() = "${activeBackend.label} (${if (activeUseInt8) "INT8" else "FP32"})"
 
     init {
-        val modelFile = copyAssetIfNeeded(appContext, fp32AssetName)
+        val modelFile = OrtModelSession.copyAssetIfNeeded(appContext, fp32AssetName)
         recognizer = FaceRecognizerSF.create(modelFile.absolutePath, "")
         switchMode(useGpu = initialUseGpu, useInt8 = initialUseInt8)
     }
@@ -175,17 +173,6 @@ class SFaceEmbedder(
         blurredFace.release()
         sharpenedFace.release()
         featureMat.release()
-    }
-
-    private fun copyAssetIfNeeded(context: Context, assetName: String): File {
-        val outFile = File(context.filesDir, assetName)
-        if (outFile.exists() && outFile.length() > 0L) return outFile
-        context.assets.open(assetName).use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output)
-            }
-        }
-        return outFile
     }
 
     companion object {

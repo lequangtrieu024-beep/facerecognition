@@ -272,10 +272,10 @@ fun HistoryDialog(
                     }
                 }
 
-                if (exportStatus != null) {
+                exportStatus?.let { msg ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = exportStatus!!,
+                        text = msg,
                         color = Color(0xFF86EFAC),
                         fontSize = 11.5.sp,
                     )

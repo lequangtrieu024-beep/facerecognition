@@ -9,8 +9,6 @@ import org.opencv.core.Size
 import org.opencv.dnn.Dnn
 import org.opencv.dnn.Net
 import org.opencv.imgproc.Imgproc
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -110,7 +108,7 @@ class MiniFASNetSpoofDetector(
             null
         }
         val net = if (ort == null) {
-            val file = copyAssetIfNeeded(appContext, assetName)
+            val file = OrtModelSession.copyAssetIfNeeded(appContext, assetName)
             Dnn.readNetFromONNX(file.absolutePath)
         } else {
             null
@@ -254,7 +252,7 @@ class MiniFASNetSpoofDetector(
         }
 
         val net = entry.fallbackNet ?: Dnn.readNetFromONNX(
-            copyAssetIfNeeded(appContext, entry.assetName).absolutePath
+            OrtModelSession.copyAssetIfNeeded(appContext, entry.assetName).absolutePath
         ).also { entry.fallbackNet = it }
 
         var blob: Mat? = null
@@ -288,17 +286,6 @@ class MiniFASNetSpoofDetector(
             entry.fallbackNet = null
         }
         resizedMat.release()
-    }
-
-    private fun copyAssetIfNeeded(context: Context, assetName: String): File {
-        val outFile = File(context.filesDir, assetName)
-        if (outFile.exists() && outFile.length() > 0L) return outFile
-        context.assets.open(assetName).use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output)
-            }
-        }
-        return outFile
     }
 
     companion object {

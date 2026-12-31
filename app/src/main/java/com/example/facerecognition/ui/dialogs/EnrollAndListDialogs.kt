@@ -447,10 +447,10 @@ fun PersonListDialog(
                     }
                 }
 
-                if (backupStatus != null) {
+                backupStatus?.let { msg ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = backupStatus!!,
+                        text = msg,
                         color = Color(0xFF86EFAC),
                         fontSize = 11.5.sp,
                     )

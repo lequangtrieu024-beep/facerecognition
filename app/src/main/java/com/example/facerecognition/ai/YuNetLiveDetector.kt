@@ -7,8 +7,6 @@ import org.opencv.core.Rect
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceDetectorYN
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -89,7 +87,7 @@ class YuNetLiveDetector(
     private var lastRoiH = -1
 
     init {
-        val modelFile = copyAssetIfNeeded(context, modelAssetName)
+        val modelFile = OrtModelSession.copyAssetIfNeeded(context, modelAssetName)
         detector = FaceDetectorYN.create(
             modelFile.absolutePath,
             "",
@@ -351,17 +349,6 @@ class YuNetLiveDetector(
         roiCropMat.release()
         facesMat.release()
         roiFacesMat.release()
-    }
-
-    private fun copyAssetIfNeeded(context: Context, assetName: String): File {
-        val outFile = File(context.filesDir, assetName)
-        if (outFile.exists() && outFile.length() > 0L) return outFile
-        context.assets.open(assetName).use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output)
-            }
-        }
-        return outFile
     }
 
     companion object {

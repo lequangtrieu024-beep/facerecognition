@@ -9,7 +9,6 @@ import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceDetectorYN
 import org.opencv.objdetect.FaceRecognizerSF
 import java.io.File
-import java.io.FileOutputStream
 import com.example.facerecognition.ai.FaceBox
 import com.example.facerecognition.ai.FaceMatcher
 import com.example.facerecognition.ai.GpuCapabilityProbe
@@ -194,14 +193,6 @@ object OrtDeviceBenchmark {
         Log.i(TAG, "$name -> mean=%.2f ms | p50=%.2f ms | p95=%.2f ms$cosPart".format(mean, p50, p95))
     }
 
-    private fun copyAsset(context: Context, assetName: String): File {
-        val outFile = File(context.filesDir, assetName)
-        if (outFile.exists() && outFile.length() > 0L) return outFile
-        context.assets.open(assetName).use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output)
-            }
-        }
-        return outFile
-    }
+    private fun copyAsset(context: Context, assetName: String): File =
+        OrtModelSession.copyAssetIfNeeded(context, assetName)
 }

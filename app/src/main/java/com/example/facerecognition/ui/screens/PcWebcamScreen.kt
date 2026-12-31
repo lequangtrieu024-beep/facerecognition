@@ -376,13 +376,17 @@ fun PcWebcamScreen(
         withContext(Dispatchers.IO) {
             while (isActive && !isDisposed.get()) {
                 try {
-                    connectionStatus = "Đang kết nối Webcam PC ($streamUrl)..."
+                    withContext(Dispatchers.Main.immediate) {
+                        connectionStatus = "Đang kết nối Webcam PC ($streamUrl)..."
+                    }
                     streamMjpegLoop(
                         streamUrl = streamUrl,
                         shouldContinue = { isActive && !isDisposed.get() },
                         onConnected = {
-                            isConnected = true
-                            connectionStatus = "Đã kết nối Webcam PC"
+                            scope.launch(Dispatchers.Main.immediate) {
+                                isConnected = true
+                                connectionStatus = "Đã kết nối Webcam PC"
+                            }
                         },
                         onJpegFrame = { jpeg ->
                             // Giải mã JPEG đúng 1 lần duy nhất và chia sẻ cho cả Preview UI lẫn luồng phân tích AI (giảm 50% CPU decode trên XVN)
@@ -409,8 +413,10 @@ fun PcWebcamScreen(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    isConnected = false
-                    connectionStatus = "Chưa kết nối được Webcam PC (${e.message ?: "Connection refused"})"
+                    withContext(Dispatchers.Main.immediate) {
+                        isConnected = false
+                        connectionStatus = "Chưa kết nối được Webcam PC (${e.message ?: "Connection refused"})"
+                    }
                     Log.w("PcWebcam", "Stream disconnected: ${e.message}")
                 }
                 if (isActive && !isDisposed.get()) {
@@ -470,23 +476,23 @@ fun PcWebcamScreen(
                                 if (out.enrollUiState != null) {
                                     enrollUiState = out.enrollUiState
                                 }
-                            }
-                            if (out.completedEnrollSamples != null) {
-                                val target = updatingPersonTarget
-                                if (target != null) {
-                                    val merged = GalleryBackupManager.mergeNewSamples(
-                                        existing = target,
-                                        newSamples = out.completedEnrollSamples,
-                                        newAvatarJpeg = out.completedEnrollAvatar,
-                                    )
-                                    scope.launch {
-                                        personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                                if (out.completedEnrollSamples != null) {
+                                    val target = updatingPersonTarget
+                                    if (target != null) {
+                                        val merged = GalleryBackupManager.mergeNewSamples(
+                                            existing = target,
+                                            newSamples = out.completedEnrollSamples,
+                                            newAvatarJpeg = out.completedEnrollAvatar,
+                                        )
+                                        scope.launch {
+                                            personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                                        }
+                                        updatingPersonTarget = null
+                                    } else {
+                                        pendingSamples = out.completedEnrollSamples
+                                        pendingAvatarJpeg = out.completedEnrollAvatar
+                                        showEnrollDialog = true
                                     }
-                                    updatingPersonTarget = null
-                                } else {
-                                    pendingSamples = out.completedEnrollSamples
-                                    pendingAvatarJpeg = out.completedEnrollAvatar
-                                    showEnrollDialog = true
                                 }
                             }
                             if (out.newHistoryLogs.isNotEmpty()) {

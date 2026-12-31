@@ -341,23 +341,23 @@ fun VideoTestScreen(
                                 if (out.enrollUiState != null) {
                                     enrollUiState = out.enrollUiState
                                 }
-                            }
-                            if (out.completedEnrollSamples != null) {
-                                val target = updatingPersonTarget
-                                if (target != null) {
-                                    val merged = GalleryBackupManager.mergeNewSamples(
-                                        existing = target,
-                                        newSamples = out.completedEnrollSamples,
-                                        newAvatarJpeg = out.completedEnrollAvatar,
-                                    )
-                                    scope.launch {
-                                        personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                                if (out.completedEnrollSamples != null) {
+                                    val target = updatingPersonTarget
+                                    if (target != null) {
+                                        val merged = GalleryBackupManager.mergeNewSamples(
+                                            existing = target,
+                                            newSamples = out.completedEnrollSamples,
+                                            newAvatarJpeg = out.completedEnrollAvatar,
+                                        )
+                                        scope.launch {
+                                            personDao.updateTemplates(merged.id, merged.embedding, merged.sampleCount, merged.avatarJpeg)
+                                        }
+                                        updatingPersonTarget = null
+                                    } else {
+                                        pendingSamples = out.completedEnrollSamples
+                                        pendingAvatarJpeg = out.completedEnrollAvatar
+                                        showEnrollDialog = true
                                     }
-                                    updatingPersonTarget = null
-                                } else {
-                                    pendingSamples = out.completedEnrollSamples
-                                    pendingAvatarJpeg = out.completedEnrollAvatar
-                                    showEnrollDialog = true
                                 }
                             }
                             if (out.newHistoryLogs.isNotEmpty()) {

@@ -74,16 +74,36 @@ class OrtModelSession private constructor(
 
     companion object {
         private const val TAG = "OrtRuntime"
+        private val assetCopyLock = Any()
 
+        /**
+         * Sao chép asset ONNX sang `filesDir` theo cách nguyên tử (ghi file tạm rồi renameTo)
+         * và khóa đồng bộ để không bao giờ để lại file hỏng dở dang nếu app bị tắt đột ngột
+         * hoặc có 2 luồng khởi tạo song song (vd GateG1SmokeTest + CameraPreviewScreen).
+         */
         fun copyAssetIfNeeded(context: Context, assetName: String): File {
             val outFile = File(context.filesDir, assetName)
             if (outFile.exists() && outFile.length() > 0L) return outFile
-            context.assets.open(assetName).use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+            synchronized(assetCopyLock) {
+                if (outFile.exists() && outFile.length() > 0L) return outFile
+                val tmpFile = File(context.filesDir, "$assetName.tmp")
+                try {
+                    context.assets.open(assetName).use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            input.copyTo(output)
+                            output.fd.sync()
+                        }
+                    }
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } catch (e: Throwable) {
+                    tmpFile.delete()
+                    throw e
                 }
+                return outFile
             }
-            return outFile
         }
 
         /**

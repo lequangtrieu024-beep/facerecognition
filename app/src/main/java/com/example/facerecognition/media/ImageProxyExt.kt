@@ -80,13 +80,22 @@ class FramePreprocessor {
         val vRowStride = vPlane.rowStride
         val vPixelStride = vPlane.pixelStride
 
-        // Fast path: 99% điện thoại Android (MediaTek/Qualcomm) cấp buffer V đã xen kẽ sẵn VU (NV21)
-        val isNativeNv21Interleaved = vPixelStride == 2 &&
-            uPixelStride == 2 &&
-            vRowStride == uRowStride &&
-            vBuffer.remaining() >= 2 &&
-            uBuffer.remaining() >= 1 &&
-            vBuffer.get(1) == uBuffer.get(0)
+        // Fast path: 99% điện thoại Android (MediaTek/Qualcomm) cấp buffer V đã xen kẽ sẵn VU (NV21).
+        // Kiểm tra đa điểm (đầu, 1/3, 2/3, cuối) để loại trừ hoàn toàn nguy cơ nhận nhầm NV12 trên vùng nền đồng màu.
+        val isNativeNv21Interleaved = run {
+            if (vPixelStride != 2 || uPixelStride != 2 || vRowStride != uRowStride) return@run false
+            val vRem = vBuffer.remaining()
+            val uRem = uBuffer.remaining()
+            if (vRem < 2 || uRem < 1) return@run false
+            val maxEvenIdx = minOf(vRem - 2, uRem - 1)
+            val probe1 = (maxEvenIdx / 3) and -2
+            val probe2 = ((maxEvenIdx * 2) / 3) and -2
+            val probe3 = maxEvenIdx and -2
+            vBuffer.get(1) == uBuffer.get(0) &&
+                vBuffer.get(probe1 + 1) == uBuffer.get(probe1) &&
+                vBuffer.get(probe2 + 1) == uBuffer.get(probe2) &&
+                vBuffer.get(probe3 + 1) == uBuffer.get(probe3)
+        }
 
         if (isNativeNv21Interleaved && vRowStride == width && vBuffer.remaining() >= uvSize - 1) {
             // 1 lần bulk-copy duy nhất toàn bộ mặt phẳng VU + byte U cuối (không chạy vòng lặp 500k lần ở 1080p!)

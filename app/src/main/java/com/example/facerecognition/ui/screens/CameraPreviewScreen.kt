@@ -232,7 +232,7 @@ fun CameraPreviewScreen(
         )
     }
     var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var boundPreview by remember { mutableStateOf<Preview?>(null) }
+    var boundPreviewView by remember { mutableStateOf<PreviewView?>(null) }
     var boundImageAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var boundAnalyzer by remember { mutableStateOf<ImageAnalysis.Analyzer?>(null) }
@@ -336,11 +336,11 @@ fun CameraPreviewScreen(
         useFrontCamera,
         settings.captureResolution,
         boundCameraProvider,
-        boundPreview,
+        boundPreviewView,
         boundAnalyzer,
     ) {
         val provider = boundCameraProvider ?: return@LaunchedEffect
-        val preview = boundPreview ?: return@LaunchedEffect
+        val previewView = boundPreviewView ?: return@LaunchedEffect
         val analyzer = boundAnalyzer ?: return@LaunchedEffect
 
         val preferredSelector = if (useFrontCamera) {
@@ -387,6 +387,13 @@ fun CameraPreviewScreen(
         } else {
             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
         }
+        val previewSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .build()
+        val newPreview = Preview.Builder()
+            .setResolutionSelector(previewSelector)
+            .build()
+            .also { it.surfaceProvider = previewView.surfaceProvider }
         val resolutionSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(aspectStrategy)
             .setResolutionStrategy(ResolutionStrategy(targetSize, fallbackRule))
@@ -402,7 +409,7 @@ fun CameraPreviewScreen(
 
         try {
             provider.unbindAll()
-            val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, newAnalysis)
+            val camera = provider.bindToLifecycle(lifecycleOwner, selector, newPreview, newAnalysis)
             boundCamera = camera
             val hwMaxZoom = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 1.0f
             // Khóa trần zoom số an toàn <= 3.0x theo trần phần cứng camera
@@ -485,10 +492,6 @@ fun CameraPreviewScreen(
                         }
 
                         actualIsFrontState = (cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA)
-
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = previewView.surfaceProvider
-                        }
 
                         var lastResetToken = cameraResetToken.get()
                         var lastCwSteps = 0
@@ -593,28 +596,28 @@ fun CameraPreviewScreen(
                                     if (out.enrollUiState != null) {
                                         enrollUiState = out.enrollUiState
                                     }
-                                }
-                                if (out.completedEnrollSamples != null) {
-                                    val target = updatingPersonTarget
-                                    if (target != null) {
-                                        val merged = GalleryBackupManager.mergeNewSamples(
-                                            existing = target,
-                                            newSamples = out.completedEnrollSamples,
-                                            newAvatarJpeg = out.completedEnrollAvatar,
-                                        )
-                                        scope.launch {
-                                            personDao.updateTemplates(
-                                                id = merged.id,
-                                                embedding = merged.embedding,
-                                                sampleCount = merged.sampleCount,
-                                                avatarJpeg = merged.avatarJpeg,
+                                    if (out.completedEnrollSamples != null) {
+                                        val target = updatingPersonTarget
+                                        if (target != null) {
+                                            val merged = GalleryBackupManager.mergeNewSamples(
+                                                existing = target,
+                                                newSamples = out.completedEnrollSamples,
+                                                newAvatarJpeg = out.completedEnrollAvatar,
                                             )
+                                            scope.launch {
+                                                personDao.updateTemplates(
+                                                    id = merged.id,
+                                                    embedding = merged.embedding,
+                                                    sampleCount = merged.sampleCount,
+                                                    avatarJpeg = merged.avatarJpeg,
+                                                )
+                                            }
+                                            updatingPersonTarget = null
+                                        } else {
+                                            pendingSamples = out.completedEnrollSamples
+                                            pendingAvatarJpeg = out.completedEnrollAvatar
+                                            showEnrollDialog = true
                                         }
-                                        updatingPersonTarget = null
-                                    } else {
-                                        pendingSamples = out.completedEnrollSamples
-                                        pendingAvatarJpeg = out.completedEnrollAvatar
-                                        showEnrollDialog = true
                                     }
                                 }
                                 if (out.newHistoryLogs.isNotEmpty()) {
@@ -631,7 +634,7 @@ fun CameraPreviewScreen(
                             }
                         }
 
-                        boundPreview = preview
+                        boundPreviewView = previewView
                         boundAnalyzer = analyzer
                         boundCameraProvider = cameraProvider
                     }, ContextCompat.getMainExecutor(ctx))
