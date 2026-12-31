@@ -21,6 +21,7 @@ opencv/build/
 /eval_log.csv
 /stability_*.csv
 /metrics_*.csv
+/metrics_logs/
 scripts/__pycache__/
 *.pyc
 

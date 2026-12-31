@@ -6,6 +6,8 @@ import android.util.Log
 import org.opencv.core.Mat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import com.example.facerecognition.data.AppSettings
@@ -17,11 +19,13 @@ import com.example.facerecognition.enrollment.EnrollmentQualityEvaluator
 import com.example.facerecognition.enrollment.EnrollmentSessionController
 import com.example.facerecognition.enrollment.EnrollmentUiState
 import com.example.facerecognition.enrollment.cropFaceThumbnailJpeg
+import com.example.facerecognition.media.CameraOpticsCalculator
 import com.example.facerecognition.telemetry.EvalLogger
 import com.example.facerecognition.telemetry.EvalSession
 import com.example.facerecognition.telemetry.FeedbackManager
 import com.example.facerecognition.telemetry.MetricsConsoleLogger
 import com.example.facerecognition.telemetry.RecognitionLogThrottle
+import com.example.facerecognition.telemetry.RuntimeMetricsCsvLogger
 import com.example.facerecognition.telemetry.ThermalGovernor
 import com.example.facerecognition.telemetry.ThermalProfile
 import com.example.facerecognition.ui.overlay.FaceOverlayItem
@@ -53,8 +57,10 @@ data class PipelineFrameOutput(
 
 /**
  * Pipeline nhận diện khuôn mặt hợp nhất dùng chung cho CameraPreviewScreen, VideoTestScreen và PcWebcamScreen:
- * YuNet (tối đa 3 mặt) -> MatchQualityGate -> MiniFASNetV2+V1SE (cache 2-3 frame) ->
- * SFace (ORT-XNNPACK / ORT-NNAPI-FP16) -> FaceMatcher + MatchTemporalSmoother ->
+ * YuNet (320-480px thích ứng nhiệt + High-Res ROI mặt nhỏ, tối đa 5 mặt) ->
+ * IoU TrackId + Round-Robin Scheduler (tối đa 1 mặt suy luận nặng/frame để giữ FPS) ->
+ * MatchQualityGate + FacePoseGuard (tạm dừng Spoof khi |yaw|>30° hoặc |pitch|>25°) ->
+ * MiniFASNetV2+V1SE -> SFace (ORT-XNNPACK / ORT-NNAPI-FP16) -> FaceMatcher + MatchTemporalSmoother ->
  * Guided 5-Pose Enrollment + Avatar thumbnail + Eval CSV + MetricsConsoleLogger + History Log.
  */
 class FaceRecognitionPipeline(
@@ -63,25 +69,34 @@ class FaceRecognitionPipeline(
     initialUseGpu: Boolean = false,
     initialUseInt8: Boolean = false,
     initialMaxInputSide: Int = AppSettings.FAR_DETECT_SIDE,
+    initialHighResRoi: Boolean = true,
 ) {
     private class FaceTrackSlot(
+        val trackId: Int,
         var lastBox: FaceBox,
         val spoofSmoother: SpoofTemporalSmoother = SpoofTemporalSmoother(windowSize = 3, spoofVotesRequired = 2),
         val matchSmoother: MatchTemporalSmoother = MatchTemporalSmoother(windowSize = 3, confirmVotesRequired = 2),
         var cachedSpoof: SpoofResult? = null,
         var cachedMatch: MatchResult? = null,
         var cachedEmbedding: FloatArray? = null,
+        val recentFarEmbeddings: ArrayDeque<FloatArray> = ArrayDeque(FAR_EMBED_FUSION_WINDOW),
         var lastMatchedGallery: List<GalleryTemplate>? = null,
         var lastAppliedConfig: MatchConfig? = null,
         var framesSinceLastEmbed: Int = Int.MAX_VALUE,
         var framesSinceLastSpoof: Int = Int.MAX_VALUE,
+        var spoofRefreshCount: Int = 0,
         var consecutiveLowQuality: Int = 0,
         var missedFrames: Int = 0,
         var qualityBadge: String? = null,
         var qualityHint: String? = null,
     )
 
-    private val detector = YuNetLiveDetector(context, maxInputSide = initialMaxInputSide)
+    private val detector = YuNetLiveDetector(
+        context = context,
+        maxInputSide = initialMaxInputSide,
+        maxTrackedRows = AppSettings.MAX_RECOGNIZED_FACES_LIMIT,
+        initialHighResRoi = initialHighResRoi,
+    )
     private val spoofDetector = MiniFASNetSpoofDetector(context, useDualModel = true)
     private val embedder = SFaceEmbedder(
         context = context,
@@ -92,13 +107,16 @@ class FaceRecognitionPipeline(
     private val enrollController = EnrollmentSessionController()
     private val enrollSpoofSmoother = SpoofTemporalSmoother(windowSize = 3, spoofVotesRequired = 2)
     private val activeLiveness = ActiveLivenessController()
+    private val roundRobinScheduler = RoundRobinFaceScheduler()
     private val feedbackManager = FeedbackManager(context)
     private val thermalGovernor = ThermalGovernor(context)
     private val evalLogger = EvalLogger(context)
+    private val runtimeCsvLogger = RuntimeMetricsCsvLogger(context = context, mode = mode)
     private val metricsLogger = MetricsConsoleLogger(mode = mode)
     private val historyThrottle = RecognitionLogThrottle(cooldownMs = 3_000L)
 
-    private val tracks = ArrayList<FaceTrackSlot>(4)
+    private val tracks = ArrayList<FaceTrackSlot>(AppSettings.MAX_RECOGNIZED_FACES_LIMIT + 1)
+    private var nextTrackId = 1
     private val frameTimestampsMs = ArrayDeque<Long>()
     private val manualCaptureRequested = AtomicBoolean(false)
     private val isReleased = AtomicBoolean(false)
@@ -112,6 +130,17 @@ class FaceRecognitionPipeline(
     @Volatile
     private var appliedMaxInputSide = initialMaxInputSide
 
+    @Volatile
+    private var appliedHighResRoi = initialHighResRoi
+
+    @Volatile
+    private var currentZoomRatio = 1.0f
+
+    @Volatile
+    private var isDigitalCropZoom = false
+
+    private val zoomSettleFramesRemaining = AtomicInteger(0)
+
     private var consecutiveNoFaceFrames = 0
     private var lastProcessedElapsedMs = 0L
     private var liveFps = 0.0
@@ -122,6 +151,9 @@ class FaceRecognitionPipeline(
 
     val evalLogFileName: String
         get() = evalLogger.file.name
+
+    val runtimeMetricsCsvPath: String
+        get() = runtimeCsvLogger.relativeDisplayPath
 
     val activeBackendLabel: String
         get() = embedder.activeBackendDisplay
@@ -171,13 +203,44 @@ class FaceRecognitionPipeline(
         return state
     }
 
+    /**
+     * Thông báo mức zoom hiện tại (khóa an toàn 1.0x..1.8x):
+     * - Khi zoom thay đổi: bỏ qua cảnh báo nhiễu MiniFASNet trong 2 frame đầu để cảm biến ổn định.
+     * - Khi zoom > 1.5x: tự động nới ngưỡng MiniFASNet từ 0.65 xuống 0.55 để tránh báo nhầm Screen do nhiễu hạt.
+     * - Khi [isDigitalCrop] = true (XVN Cam PC / Video dùng Digital ROI Crop): nới tương ứng ngưỡng
+     *   [MatchQualityGate] theo tỷ lệ zoom để không bị báo nhầm "QUÁ XA" khi zoom vào mặt ở xa.
+     */
+    fun onZoomRatioChanged(newZoomRatio: Float, isDigitalCrop: Boolean = false) {
+        val clamped = newZoomRatio.coerceIn(1.0f, MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM)
+        val modeChanged = (isDigitalCrop != isDigitalCropZoom)
+        isDigitalCropZoom = isDigitalCrop
+        if (!modeChanged && abs(clamped - currentZoomRatio) < 0.04f) return
+        currentZoomRatio = clamped
+        zoomSettleFramesRemaining.set(ZOOM_SETTLE_FRAMES)
+        synchronized(tracks) {
+            for (t in tracks) {
+                t.spoofSmoother.reset()
+                t.cachedSpoof = null
+                t.recentFarEmbeddings.clear()
+                t.framesSinceLastSpoof = Int.MAX_VALUE
+                t.framesSinceLastEmbed = Int.MAX_VALUE
+                t.consecutiveLowQuality = 0
+                t.qualityBadge = null
+                t.qualityHint = null
+            }
+        }
+        enrollSpoofSmoother.reset()
+    }
+
     fun resetTracking() {
         synchronized(tracks) {
             tracks.clear()
+            roundRobinScheduler.reset()
         }
         enrollSpoofSmoother.reset()
         activeLiveness.onNoFace()
         historyThrottle.reset()
+        zoomSettleFramesRemaining.set(0)
         consecutiveNoFaceFrames = 0
         lastEmbedMs = 0.0
         lastPrimaryEmbedding = null
@@ -212,14 +275,32 @@ class FaceRecognitionPipeline(
         effectiveLivenessEnabled: Boolean,
         evalSession: EvalSession,
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        baseHorizontalFovDeg: Float = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+        distanceZoneLabel: String = "",
     ): PipelineFrameOutput? {
         if (isReleased.get()) return null
 
-        // Cập nhật độ phân giải YuNet (320px Mượt <-> 416px Tầm xa) tức thì
-        val wantInputSide = settings.yunetMaxInputSide
+        val thermal = thermalGovernor.current(nowElapsedMs)
+
+        // Tự động chọn độ phân giải YuNet tối ưu FPS:
+        // - Khi đang theo dõi khuôn mặt rõ (>= 60px) -> tự hạ YuNet xuống 320px (tăng ~2x tốc độ detect).
+        // - Khi chưa có mặt hoặc đang theo dõi mặt nhỏ (< 60px) -> tự nâng lên 480px (COOL) / 384px (WARM).
+        val baseThermalSide = settings.effectiveYunetInputSide(thermal.label)
+        val hasOnlyLargeTrackedFaces = synchronized(tracks) {
+            tracks.isNotEmpty() && tracks.all { it.lastBox.width >= LARGE_TRACK_FAST_YUNET_WIDTH_PX }
+        }
+        val wantInputSide = if (!enrollController.isSessionActive() && hasOnlyLargeTrackedFaces) {
+            AppSettings.FAST_DETECT_SIDE
+        } else {
+            baseThermalSide
+        }
         if (wantInputSide != appliedMaxInputSide) {
             appliedMaxInputSide = wantInputSide
             detector.setMaxInputSide(wantInputSide)
+        }
+        if (settings.highResRoiEnabled != appliedHighResRoi) {
+            appliedHighResRoi = settings.highResRoiEnabled
+            detector.setHighResRoiEnabled(settings.highResRoiEnabled)
         }
 
         // Chuyển CPU <-> GPU/NNAPI hoặc FP32 <-> INT8 trực tiếp trên luồng nền
@@ -232,8 +313,10 @@ class FaceRecognitionPipeline(
             }
         }
 
-        val thermal = thermalGovernor.current(nowElapsedMs)
-        val matchConfig = settings.toMatchConfig()
+        val baseMatchConfig = settings.toMatchConfig()
+        val matchConfig = baseMatchConfig.copy(
+            thresholdT = FaceMatcher.effectiveThresholdForZoom(baseMatchConfig.thresholdT, currentZoomRatio)
+        )
         var detectResult: DetectResult? = null
 
         try {
@@ -251,8 +334,10 @@ class FaceRecognitionPipeline(
                 )
             }
 
-            // 2. Nhánh Nhận diện đa khuôn mặt (tối đa settings.maxRecognizedFaces = 1..3 mặt)
-            val maxFaces = settings.maxRecognizedFaces.coerceIn(1, 3)
+            // 2. Nhánh Nhận diện đa khuôn mặt (IoU TrackId + Round-Robin 1 mặt nặng/frame, tối đa 5 mặt)
+            val maxFaces = settings.maxRecognizedFaces.coerceIn(1, AppSettings.MAX_RECOGNIZED_FACES_LIMIT)
+            val inZoomSettle = zoomSettleFramesRemaining.getAndUpdate { if (it > 0) it - 1 else 0 } > 0
+            val effectiveSpoofRealThreshold = MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(currentZoomRatio)
             val faces = result.faces
             val newLogs = ArrayList<RecognitionLogEntity>()
             var frameEmbedMs = 0.0
@@ -269,6 +354,7 @@ class FaceRecognitionPipeline(
                     consecutiveNoFaceFrames++
                     if (consecutiveNoFaceFrames >= 3) {
                         tracks.clear()
+                        roundRobinScheduler.reset()
                         activeLiveness.onNoFace()
                         historyThrottle.onNoFace()
                         lastPrimaryEmbedding = null
@@ -282,26 +368,31 @@ class FaceRecognitionPipeline(
                         ActiveLivenessStatus(isPassed = true)
                     }
                     val activeBlocked = settings.activeLivenessEnabled && !activeStatus.isPassed
-                    val activeSlots = assignTracksByIoU(faces.take(maxFaces))
+                    val trackedCount = min(faces.size, min(maxFaces, result.faceRows.size))
+                    val activeSlots = assignTracksByIoU(faces.take(trackedCount))
                     val candidateLogByKey = LinkedHashMap<String, RecognitionLogEntity>()
 
-                    for (idx in faces.indices) {
-                        val face = faces[idx]
-                        if (idx >= maxFaces || idx >= result.faceRows.size) {
-                            labeledFaces.add(FaceOverlayItem(face = face, label = null, isMatch = null, isSpoof = false))
-                            continue
-                        }
+                    // Pha A: Đánh giá chất lượng & góc mặt siêu nhẹ cho từng track + gom ứng viên Round-Robin
+                    val qualityAcceptable = BooleanArray(trackedCount)
+                    val poseBlockedSpoof = BooleanArray(trackedCount)
+                    val needSpoofRun = BooleanArray(trackedCount)
+                    val needEmbedRun = BooleanArray(trackedCount)
+                    val steadyTrackFlag = BooleanArray(trackedCount)
+                    val scheduleCandidates = ArrayList<ScheduledTrackCandidate>(trackedCount)
+                    val steadySpoofInterval = if (thermal.label == "COOL") 8 else 10
+                    val movingSpoofInterval = if (thermal.label == "COOL") 3 else 4
 
+                    for (idx in 0 until trackedCount) {
+                        val face = faces[idx]
                         val slot = activeSlots[idx]
-                        val faceRow = result.faceRows[idx]
                         val qVerdict = MatchQualityGate.evaluate(
                             faceWidth = face.width,
                             faceScore = face.score,
                             frameWidth = result.frameWidth,
                             frameHeight = result.frameHeight,
                             minFaceWidthPx = settings.minFaceWidthPx,
+                            digitalZoomRatio = if (isDigitalCropZoom) currentZoomRatio else 1.0f,
                         )
-
                         if (!qVerdict.isAcceptable) {
                             slot.consecutiveLowQuality++
                             if (slot.consecutiveLowQuality >= 3) {
@@ -310,6 +401,7 @@ class FaceRecognitionPipeline(
                                 slot.cachedSpoof = null
                                 slot.cachedMatch = null
                                 slot.cachedEmbedding = null
+                                slot.recentFarEmbeddings.clear()
                                 slot.qualityBadge = qVerdict.badge
                                 slot.qualityHint = qVerdict.hint
                                 slot.framesSinceLastEmbed = Int.MAX_VALUE
@@ -319,28 +411,161 @@ class FaceRecognitionPipeline(
                                     lastEmbedMs = 0.0
                                 }
                             }
-                        } else {
-                            slot.consecutiveLowQuality = 0
-                            slot.qualityBadge = null
-                            slot.qualityHint = null
+                            continue
+                        }
 
-                            val faceShifted = computeFaceIoU(slot.lastBox, face) < FACE_IOU_RESET_THRESHOLD
-                            slot.lastBox = face
+                        qualityAcceptable[idx] = true
+                        slot.consecutiveLowQuality = 0
+
+                        val boxIoU = computeFaceIoU(slot.lastBox, face)
+                        val faceShifted = boxIoU < FACE_IOU_RESET_THRESHOLD
+                        // Chỉ xóa buffer gộp tầm xa khi khung mặt nhảy quá xa (< 0.25), tránh rung tay lúc zoom 1.5x-1.8x làm mất ổn định
+                        if (boxIoU < 0.25f) {
+                            slot.recentFarEmbeddings.clear()
+                        }
+                        slot.lastBox = face
+
+                        // Khi mặt quá sát hoặc zoom 1.5x-1.8x ở gần lấp kín khung hình:
+                        // MiniFASNet mất bối cảnh nên dễ báo nhầm Giả mạo -> tạm dừng Spoof và nhắc lùi ra / về 1.0x
+                        val tooCloseForSpoof = effectiveLivenessEnabled &&
+                            MiniFASNetSpoofDetector.isTooCloseForSpoof(
+                                srcW = result.frameWidth,
+                                srcH = result.frameHeight,
+                                boxW = face.width,
+                                boxH = face.height,
+                                zoomRatio = currentZoomRatio,
+                            )
+                        if (tooCloseForSpoof) {
+                            poseBlockedSpoof[idx] = true
+                            slot.qualityBadge = "QUÁ GẦN"
+                            slot.qualityHint = if (currentZoomRatio > 1.05f) {
+                                "Mặt quá gần khi zoom — về 1.0x hoặc lùi ra"
+                            } else {
+                                "Quá gần — lùi ra xa một chút"
+                            }
+                            if (slot.cachedSpoof?.isReal == false) {
+                                slot.cachedSpoof = null
+                                slot.spoofSmoother.reset()
+                            }
+                            continue
+                        }
+
+                        // Khắc phục giới hạn góc nghiêng (|yaw| > 30° hoặc |pitch| > 25° hoặc |roll| > 25°):
+                        // tạm dừng kết luận Spoof từ MiniFASNet và nhắc nhìn thẳng / giữ thẳng đầu
+                        val poseVerdict = FacePoseGuard.evaluate(face.landmarks)
+                        if (poseVerdict.isExtremeAngle) {
+                            poseBlockedSpoof[idx] = true
+                            slot.qualityBadge = poseVerdict.badge
+                            slot.qualityHint = poseVerdict.hint
+                            if (slot.cachedSpoof?.isReal == false) {
+                                slot.cachedSpoof = null
+                                slot.spoofSmoother.reset()
+                            }
+                            continue
+                        }
+
+                        slot.qualityBadge = null
+                        slot.qualityHint = null
+
+                        val isSteadyTrack = boxIoU >= STEADY_FACE_IOU_THRESHOLD
+                        steadyTrackFlag[idx] = isSteadyTrack
+                        val prevSpoof = slot.cachedSpoof
+                        val spoofInterval = if (prevSpoof?.isReal == true && isSteadyTrack) {
+                            steadySpoofInterval
+                        } else {
+                            movingSpoofInterval
+                        }
+                        val spoofUrgent = effectiveLivenessEnabled && !inZoomSettle &&
+                            (prevSpoof == null || !prevSpoof.isReal || faceShifted)
+                        val spoofDue = effectiveLivenessEnabled && !inZoomSettle &&
+                            slot.framesSinceLastSpoof >= spoofInterval
+
+                        val prevEmbedding = slot.cachedEmbedding
+                        val needConfirm = slot.matchSmoother.needsConfirmation(slot.cachedMatch)
+                        // Tính bề rộng mặt thực trên cảm biến (trừ hệ số phóng số của CameraX khi zoom 1.5x-1.8x)
+                        val effectiveNativeFaceWidth = if (!isDigitalCropZoom && currentZoomRatio > 1.01f) {
+                            face.width / currentZoomRatio
+                        } else {
+                            face.width
+                        }
+                        val useFarFusion = effectiveNativeFaceWidth < FAR_FACE_FUSION_WIDTH_PX || currentZoomRatio > 1.2f
+                        val needFarFusionSamples = useFarFusion &&
+                            slot.cachedMatch?.isMatch != true &&
+                            slot.recentFarEmbeddings.size < FAR_EMBED_FUSION_WINDOW
+                        val isConfirmedSteady = slot.cachedMatch?.isMatch == true && isSteadyTrack
+                        val embedInterval = when {
+                            idx == 0 && isConfirmedSteady -> max(thermal.embedIntervalFrames, 8)
+                            idx == 0 -> max(thermal.embedIntervalFrames - 2, 5)
+                            isConfirmedSteady -> max(thermal.embedIntervalFrames + 6, 14)
+                            else -> max(thermal.embedIntervalFrames + 2, 8)
+                        }
+                        val embedUrgent = slot.cachedMatch == null ||
+                            prevEmbedding == null ||
+                            faceShifted ||
+                            needConfirm ||
+                            needFarFusionSamples
+                        val embedDue = slot.framesSinceLastEmbed >= embedInterval
+
+                        needSpoofRun[idx] = spoofUrgent || spoofDue
+                        needEmbedRun[idx] = embedUrgent || embedDue
+
+                        if (needSpoofRun[idx] || needEmbedRun[idx]) {
+                            val waitScore = max(
+                                if (needEmbedRun[idx]) slot.framesSinceLastEmbed else 0,
+                                if (needSpoofRun[idx]) slot.framesSinceLastSpoof else 0,
+                            )
+                            scheduleCandidates.add(
+                                ScheduledTrackCandidate(
+                                    trackId = slot.trackId,
+                                    needsUrgentInference = spoofUrgent || embedUrgent,
+                                    needsPeriodicRefresh = spoofDue || embedDue,
+                                    framesSinceLastHeavy = waitScore,
+                                    faceArea = face.width * face.height,
+                                )
+                            )
+                        }
+                    }
+
+                    // Pha B: Lập lịch Round-Robin — mỗi frame chỉ chạy nặng (MiniFASNet + SFace) cho tối đa 1 khuôn mặt
+                    val chosenTrackId = roundRobinScheduler.selectTrackForFrame(scheduleCandidates)
+
+                    for (idx in faces.indices) {
+                        val face = faces[idx]
+                        if (idx >= trackedCount) {
+                            labeledFaces.add(FaceOverlayItem(face = face, label = null, isMatch = null, isSpoof = false))
+                            continue
+                        }
+
+                        val slot = activeSlots[idx]
+                        val faceRow = result.faceRows[idx]
+
+                        if (qualityAcceptable[idx] && !poseBlockedSpoof[idx]) {
+                            val isChosenForHeavy = (slot.trackId == chosenTrackId)
+                            val configChanged = slot.lastAppliedConfig != matchConfig
 
                             val smoothedSpoof = if (effectiveLivenessEnabled) {
-                                val prevSpoof = slot.cachedSpoof
-                                val spoofInterval = if (thermal.label == "COOL") 2 else 3
-                                val shouldRunSpoof = prevSpoof == null ||
-                                    !prevSpoof.isReal ||
-                                    faceShifted ||
-                                    slot.framesSinceLastSpoof >= spoofInterval
-                                if (shouldRunSpoof) {
+                                if (inZoomSettle) {
+                                    // 1-2 frame đầu ngay sau khi đổi Zoom: tạm bỏ qua cảnh báo nhiễu MiniFASNet
+                                    slot.cachedSpoof
+                                } else if (isChosenForHeavy && needSpoofRun[idx]) {
                                     slot.framesSinceLastSpoof = 1
-                                    slot.spoofSmoother.push(spoofDetector.predict(bgrMat, face))
-                                        .also { slot.cachedSpoof = it }
+                                    val useFastV2Only = slot.cachedSpoof?.isReal == true &&
+                                        steadyTrackFlag[idx] &&
+                                        (slot.spoofRefreshCount % 2 == 1)
+                                    slot.spoofRefreshCount++
+                                    slot.spoofSmoother.push(
+                                        spoofDetector.predict(
+                                            bgrMat = bgrMat,
+                                            face = face,
+                                            realThresholdOverride = effectiveSpoofRealThreshold,
+                                            fastSingleModel = useFastV2Only,
+                                        )
+                                    ).also { slot.cachedSpoof = it }
                                 } else {
-                                    slot.framesSinceLastSpoof++
-                                    prevSpoof
+                                    if (slot.framesSinceLastSpoof < Int.MAX_VALUE) {
+                                        slot.framesSinceLastSpoof++
+                                    }
+                                    slot.cachedSpoof
                                 }
                             } else {
                                 slot.cachedSpoof = null
@@ -352,6 +577,7 @@ class FaceRecognitionPipeline(
                                 slot.matchSmoother.reset()
                                 slot.cachedMatch = null
                                 slot.cachedEmbedding = null
+                                slot.recentFarEmbeddings.clear()
                                 slot.framesSinceLastEmbed = Int.MAX_VALUE
                                 if (idx == 0) {
                                     lastPrimaryEmbedding = null
@@ -369,25 +595,36 @@ class FaceRecognitionPipeline(
                                 )
                             } else {
                                 val prevEmbedding = slot.cachedEmbedding
-                                val configChanged = slot.lastAppliedConfig != matchConfig
-                                val needConfirm = slot.matchSmoother.needsConfirmation(slot.cachedMatch)
-                                // Với khuôn mặt phụ (idx > 0), giãn nhẹ nhịp SFace để giữ FPS mượt
-                                val embedInterval = if (idx == 0) thermal.embedIntervalFrames else max(thermal.embedIntervalFrames, 8)
-                                val shouldRunEmbed = slot.cachedMatch == null ||
-                                    prevEmbedding == null ||
-                                    faceShifted ||
-                                    needConfirm ||
-                                    slot.framesSinceLastEmbed >= embedInterval
-
-                                if (shouldRunEmbed) {
-                                    val emb = embedder.extract(bgrMat, faceRow)
+                                if (isChosenForHeavy && needEmbedRun[idx]) {
+                                    val effectiveNativeFaceWidth = if (!isDigitalCropZoom && currentZoomRatio > 1.01f) {
+                                        face.width / currentZoomRatio
+                                    } else {
+                                        face.width
+                                    }
+                                    val useFarFusion = effectiveNativeFaceWidth < FAR_FACE_FUSION_WIDTH_PX ||
+                                        currentZoomRatio > 1.2f
+                                    val emb = embedder.extract(bgrMat, faceRow, faceWidthPx = effectiveNativeFaceWidth)
                                     if (emb.embedding.isNotEmpty()) {
-                                        slot.cachedEmbedding = emb.embedding
+                                        val effectiveEmbedding = if (useFarFusion) {
+                                            if (slot.recentFarEmbeddings.size >= FAR_EMBED_FUSION_WINDOW) {
+                                                slot.recentFarEmbeddings.removeFirst()
+                                            }
+                                            slot.recentFarEmbeddings.addLast(emb.embedding)
+                                            if (slot.recentFarEmbeddings.size >= 2) {
+                                                FaceMatcher.fuseEmbeddings(slot.recentFarEmbeddings)
+                                            } else {
+                                                emb.embedding
+                                            }
+                                        } else {
+                                            slot.recentFarEmbeddings.clear()
+                                            emb.embedding
+                                        }
+                                        slot.cachedEmbedding = effectiveEmbedding
                                         if (idx == 0) {
-                                            lastPrimaryEmbedding = emb.embedding
+                                            lastPrimaryEmbedding = effectiveEmbedding
                                             lastEmbedMs = emb.embedMs
                                         }
-                                        val rawMatch = FaceMatcher.match(emb.embedding, gallery, matchConfig)
+                                        val rawMatch = FaceMatcher.match(effectiveEmbedding, gallery, matchConfig)
                                         if (configChanged) slot.matchSmoother.reset()
                                         slot.cachedMatch = slot.matchSmoother.push(rawMatch)
                                         slot.lastMatchedGallery = gallery
@@ -396,8 +633,12 @@ class FaceRecognitionPipeline(
                                         slot.framesSinceLastEmbed = 1
                                     }
                                 } else {
-                                    slot.framesSinceLastEmbed++
-                                    if (gallery !== slot.lastMatchedGallery || configChanged) {
+                                    if (slot.framesSinceLastEmbed < Int.MAX_VALUE) {
+                                        slot.framesSinceLastEmbed++
+                                    }
+                                    if (prevEmbedding != null &&
+                                        (gallery !== slot.lastMatchedGallery || configChanged)
+                                    ) {
                                         slot.matchSmoother.reset()
                                         slot.cachedMatch = slot.matchSmoother.push(
                                             FaceMatcher.match(prevEmbedding, gallery, matchConfig)
@@ -425,7 +666,7 @@ class FaceRecognitionPipeline(
 
                         // Xây dựng nhãn vẽ trên từng khung mặt (TC4: không dùng "%")
                         val slotSpoof = slot.cachedSpoof
-                        val isSlotSpoof = slotSpoof != null && !slotSpoof.isReal
+                        val isSlotSpoof = slotSpoof != null && !slotSpoof.isReal && !poseBlockedSpoof[idx]
                         val slotMatch = slot.cachedMatch
                         // Giữ key đang active theo đúng trạng thái slot (tránh 1-2 frame nhiễu nhẹ xóa nhầm activeKeys)
                         if (isSlotSpoof) {
@@ -442,7 +683,11 @@ class FaceRecognitionPipeline(
                                     sourceMode = mode,
                                 )
                             )
-                        } else if (slotMatch != null && slotMatch.isMatch && slotMatch.top1Id != null) {
+                        } else if (!poseBlockedSpoof[idx] &&
+                            slotMatch != null &&
+                            slotMatch.isMatch &&
+                            slotMatch.top1Id != null
+                        ) {
                             val logKey = "MATCH:${slotMatch.top1Id}"
                             candidateLogByKey.putIfAbsent(
                                 logKey,
@@ -479,11 +724,16 @@ class FaceRecognitionPipeline(
                         )
 
                         if (idx == 0) {
-                            if (activeBlocked && !isSlotSpoof) {
+                            if (activeBlocked && !isSlotSpoof && !poseBlockedSpoof[idx]) {
                                 primaryMatch = null
                                 primarySpoof = slotSpoof
                                 primaryQualityBadge = activeStatus.badge
                                 primaryQualityHint = activeStatus.hint
+                            } else if (poseBlockedSpoof[idx]) {
+                                primaryMatch = null
+                                primarySpoof = null
+                                primaryQualityBadge = slot.qualityBadge
+                                primaryQualityHint = slot.qualityHint
                             } else {
                                 primaryMatch = slotMatch
                                 primarySpoof = slotSpoof
@@ -526,6 +776,49 @@ class FaceRecognitionPipeline(
             )
 
             updateFps(nowElapsedMs)
+            val opticsSummary = if (uiDetectResult.frameWidth > 0 && uiDetectResult.frameHeight > 0) {
+                CameraOpticsCalculator.computeSummary(
+                    baseHorizontalFovDeg = baseHorizontalFovDeg,
+                    frameWidth = uiDetectResult.frameWidth,
+                    frameHeight = uiDetectResult.frameHeight,
+                    zoomRatio = currentZoomRatio,
+                    minFaceWidthPx = settings.minFaceWidthPx,
+                    yunetMaxInputSide = appliedMaxInputSide,
+                    primaryFaceWidthPx = uiDetectResult.faces.firstOrNull()?.width,
+                    isDigitalCrop = isDigitalCropZoom,
+                )
+            } else {
+                null
+            }
+            val effectiveZoneLabel = if (settings.autoAdaptiveDistance) {
+                distanceZoneLabel.ifBlank { "AUTO" }
+            } else {
+                "MANUAL"
+            }
+
+            runtimeCsvLogger.maybeLog(
+                nowElapsedMs = nowElapsedMs,
+                fps = liveFps,
+                detectResult = uiDetectResult,
+                yunetInputSide = appliedMaxInputSide,
+                spoofResult = primarySpoof,
+                livenessEnabled = effectiveLivenessEnabled,
+                livenessThreshold = effectiveSpoofRealThreshold,
+                embedMs = lastEmbedMs,
+                backendLabel = embedder.activeBackendDisplay,
+                matchResult = primaryMatch,
+                qualityBadge = primaryQualityBadge,
+                tempC = thermal.batteryTempC,
+                thermalDisplayLabel = thermal.displayLabel,
+                gallerySize = gallery.size,
+                thresholdT = matchConfig.thresholdT,
+                marginM = matchConfig.marginM,
+                zoomRatio = currentZoomRatio,
+                autoDistanceEnabled = settings.autoAdaptiveDistance,
+                distanceZone = effectiveZoneLabel,
+                optics = opticsSummary,
+            )
+
             metricsLogger.maybeLog(
                 nowElapsedMs = nowElapsedMs,
                 fps = liveFps,
@@ -540,6 +833,9 @@ class FaceRecognitionPipeline(
                 thermalDisplayLabel = thermal.displayLabel,
                 gallerySize = gallery.size,
                 thresholdT = matchConfig.thresholdT,
+                zoomRatio = currentZoomRatio,
+                distanceZone = effectiveZoneLabel,
+                optics = opticsSummary,
             )
 
             return PipelineFrameOutput(
@@ -690,37 +986,47 @@ class FaceRecognitionPipeline(
     }
 
     /**
-     * Ghép các khuôn mặt mới phát hiện vào các track hiện có theo IoU cao nhất
-     * để mỗi người trong khung hình có bộ lọc temporal riêng (tối đa 3 người cùng lúc).
+     * Ghép các khuôn mặt mới phát hiện vào các track hiện có theo cặp IoU cao nhất toàn cục
+     * (greedy global best-IoU) để gán `trackId` ổn định và tránh tráo track khi 2 người đi ngang nhau.
      */
     private fun assignTracksByIoU(activeFaces: List<FaceBox>): List<FaceTrackSlot> {
         for (t in tracks) t.missedFrames++
+        val assigned = arrayOfNulls<FaceTrackSlot>(activeFaces.size)
         val usedTracks = BooleanArray(tracks.size)
-        val assigned = ArrayList<FaceTrackSlot>(activeFaces.size)
 
-        for (face in activeFaces) {
-            var bestIdx = -1
-            var bestIoU = 0.25f
+        // Tính tất cả cặp (faceIdx, trackIdx, iou) vượt ngưỡng 0.25 và ghép ưu tiên IoU cao nhất trước
+        data class IoUPair(val faceIdx: Int, val trackIdx: Int, val iou: Float)
+        val pairs = ArrayList<IoUPair>(activeFaces.size * max(1, tracks.size))
+        for (fi in activeFaces.indices) {
             for (ti in tracks.indices) {
-                if (usedTracks[ti]) continue
-                val iou = computeFaceIoU(tracks[ti].lastBox, face)
-                if (iou > bestIoU) {
-                    bestIoU = iou
-                    bestIdx = ti
+                val iou = computeFaceIoU(tracks[ti].lastBox, activeFaces[fi])
+                if (iou > 0.25f) {
+                    pairs.add(IoUPair(fi, ti, iou))
                 }
             }
-            if (bestIdx >= 0) {
-                usedTracks[bestIdx] = true
-                val slot = tracks[bestIdx]
-                slot.missedFrames = 0
-                assigned.add(slot)
+        }
+        pairs.sortByDescending { it.iou }
+
+        for (pair in pairs) {
+            if (assigned[pair.faceIdx] != null || usedTracks[pair.trackIdx]) continue
+            usedTracks[pair.trackIdx] = true
+            val slot = tracks[pair.trackIdx]
+            slot.missedFrames = 0
+            assigned[pair.faceIdx] = slot
+        }
+
+        val result = ArrayList<FaceTrackSlot>(activeFaces.size)
+        for (fi in activeFaces.indices) {
+            val existing = assigned[fi]
+            if (existing != null) {
+                result.add(existing)
             } else {
-                val created = FaceTrackSlot(lastBox = face)
+                val created = FaceTrackSlot(trackId = nextTrackId++, lastBox = activeFaces[fi])
                 tracks.add(created)
-                assigned.add(created)
+                result.add(created)
             }
         }
-        return assigned
+        return result
     }
 
     private fun updateFps(nowElapsedMs: Long) {
@@ -739,6 +1045,7 @@ class FaceRecognitionPipeline(
     fun release() {
         if (!isReleased.compareAndSet(false, true)) return
         feedbackManager.release()
+        runtimeCsvLogger.close()
         evalLogger.close()
         qualityEvaluator.release()
         spoofDetector.release()
@@ -749,6 +1056,11 @@ class FaceRecognitionPipeline(
     companion object {
         private const val NO_FACE_IDLE_FRAMES = 5
         private const val IDLE_NO_FACE_INTERVAL_MS = 140L
+        private const val ZOOM_SETTLE_FRAMES = 2
+        private const val FAR_FACE_FUSION_WIDTH_PX = 72f
+        private const val FAR_EMBED_FUSION_WINDOW = 4
+        private const val LARGE_TRACK_FAST_YUNET_WIDTH_PX = 60f
+        private const val STEADY_FACE_IOU_THRESHOLD = 0.65f
     }
 }
 

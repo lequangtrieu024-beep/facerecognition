@@ -83,4 +83,54 @@ class MiniFASNetSpoofDetectorTest {
         assertFalse(flagged.isReal)
         assertEquals(LivenessLabel.SCREEN, flagged.label)
     }
+
+    @Test
+    fun effectiveRealThresholdForZoom_relaxesTieredUpTo3xAndPreservesNormalAt1x() {
+        assertEquals(0.65f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(1.0f), 1e-5f)
+        assertEquals(0.65f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(1.3f), 1e-5f)
+        assertEquals(0.55f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(1.5f), 1e-5f)
+        assertEquals(0.55f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(2.0f), 1e-5f)
+        assertEquals(0.48f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(2.5f), 1e-5f)
+        assertEquals(0.48f, MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(3.0f), 1e-5f)
+
+        // Khi zoom 1.5x-2.0x (ngưỡng nới 0.55): điểm real = 0.58 vẫn được chấp nhận là người thật,
+        // trong khi ở 1.0x (0.65) sẽ bị nghi ngờ Screen nếu nhiễu hạt nhẹ
+        val relaxedTh = MiniFASNetSpoofDetector.effectiveRealThresholdForZoom(1.5f)
+        assertEquals(
+            LivenessLabel.REAL,
+            MiniFASNetSpoofDetector.classifyProbabilities(0.05f, 0.58f, 0.37f, realThreshold = relaxedTh),
+        )
+        assertEquals(
+            LivenessLabel.SCREEN,
+            MiniFASNetSpoofDetector.classifyProbabilities(0.05f, 0.58f, 0.37f, realThreshold = 0.65f),
+        )
+    }
+
+    @Test
+    fun closeFaceZoomGuard_pausesSpoofWhenFaceOverflowsContextAndSkipsV1SE() {
+        // Mặt ở gần + zoom 1.5x chiếm 330x380 trên ảnh 480x640 -> availableScale ~ 1.45 < 1.62 -> QUÁ GẦN (không báo giả mạo nhầm)
+        assertTrue(
+            MiniFASNetSpoofDetector.isTooCloseForSpoof(
+                srcW = 480,
+                srcH = 640,
+                boxW = 330f,
+                boxH = 380f,
+                zoomRatio = 1.5f,
+            )
+        )
+        // Mặt ở khoảng cách vừa (160x200 trên 480x640 -> availableScale ~ 3.0 >= 2.3) -> chạy đầy đủ V2 + V1SE bình thường
+        assertFalse(
+            MiniFASNetSpoofDetector.isTooCloseForSpoof(
+                srcW = 480,
+                srcH = 640,
+                boxW = 160f,
+                boxH = 200f,
+                zoomRatio = 1.0f,
+            )
+        )
+        assertTrue(
+            MiniFASNetSpoofDetector.computeAvailableContextScale(480, 640, 160f, 200f) >=
+                MiniFASNetSpoofDetector.MIN_CONTEXT_SCALE_FOR_V1SE
+        )
+    }
 }

@@ -11,9 +11,11 @@ import android.view.Surface
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -81,17 +83,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
+import com.example.facerecognition.ai.AdaptiveDistanceController
 import com.example.facerecognition.ai.DetectResult
+import com.example.facerecognition.ai.DistanceZone
 import com.example.facerecognition.ai.FaceRecognitionPipeline
 import com.example.facerecognition.ai.GalleryTemplate
 import com.example.facerecognition.ai.MatchResult
+import com.example.facerecognition.ai.MiniFASNetSpoofDetector
 import com.example.facerecognition.ai.SpoofResult
 import com.example.facerecognition.data.AppDatabase
 import com.example.facerecognition.data.AppSettingsStore
+import com.example.facerecognition.data.CaptureResolutionMode
 import com.example.facerecognition.data.EmbeddingConverter
 import com.example.facerecognition.data.GalleryBackupManager
 import com.example.facerecognition.data.PersonEntity
 import com.example.facerecognition.enrollment.EnrollmentUiState
+import com.example.facerecognition.media.CameraOpticsCalculator
 import com.example.facerecognition.media.FramePreprocessor
 import com.example.facerecognition.media.OrientationRotationHelper
 import com.example.facerecognition.telemetry.EvalSession
@@ -100,12 +107,12 @@ import com.example.facerecognition.ui.dialogs.EvalControlDialog
 import com.example.facerecognition.ui.dialogs.HistoryDialog
 import com.example.facerecognition.ui.dialogs.LicenseDialog
 import com.example.facerecognition.ui.dialogs.PersonListDialog
-import com.example.facerecognition.ui.dialogs.SettingsDialog
 import com.example.facerecognition.ui.overlay.ENROLL_POSE_STEPS
 import com.example.facerecognition.ui.overlay.EnrollmentGuideOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlayItem
 import com.example.facerecognition.ui.overlay.RecognitionInfoPanel
+import com.example.facerecognition.ui.overlay.SmartZoomControlBar
 
 
 @Composable
@@ -200,7 +207,6 @@ fun CameraPreviewScreen(
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var showEvalDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var enrollUiState by remember { mutableStateOf(EnrollmentUiState()) }
@@ -228,12 +234,83 @@ fun CameraPreviewScreen(
     var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var boundPreview by remember { mutableStateOf<Preview?>(null) }
     var boundImageAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var boundAnalyzer by remember { mutableStateOf<ImageAnalysis.Analyzer?>(null) }
+    var zoomRatio by remember { mutableFloatStateOf(1.0f) }
+    var maxSafeZoom by remember { mutableFloatStateOf(1.0f) }
+    var showZoomSlider by remember { mutableStateOf(false) }
+    val adaptiveDistance = remember { AdaptiveDistanceController() }
+    var activeDistanceZone by remember { mutableStateOf(DistanceZone.NEAR) }
     var actualIsFrontState by remember { mutableStateOf(useFrontCamera) }
     val latestActualIsFront by rememberUpdatedState(actualIsFrontState)
     val latestUseFrontCamera by rememberUpdatedState(useFrontCamera)
     val cameraResetToken = remember { AtomicInteger(0) }
     val deviceRotationRef = remember { AtomicInteger(Surface.ROTATION_0) }
     val isDisposed = remember { AtomicBoolean(false) }
+
+    val applyCameraZoom: (Float, Boolean) -> Unit = { requested, fromAuto ->
+        val safeMax = maxSafeZoom.coerceAtLeast(1.0f)
+        val clamped = requested.coerceIn(1.0f, safeMax)
+        zoomRatio = clamped
+        runCatching { boundCamera?.cameraControl?.setZoomRatio(clamped) }
+        pipeline.onZoomRatioChanged(clamped)
+        if (!fromAuto) {
+            adaptiveDistance.syncManualZoom(clamped, SystemClock.elapsedRealtime())
+            if (settings.autoAdaptiveDistance) {
+                AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = false) }
+            }
+        }
+    }
+
+    // Cache góc FOV phần cứng (chỉ gọi CameraManager 1 lần khi đổi cam / đổi độ phân giải, KHÔNG gọi IPC mỗi frame!)
+    val cachedBaseFov = remember(actualIsFrontState, detectResult.frameWidth, detectResult.frameHeight) {
+        if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) {
+            CameraOpticsCalculator.defaultFovDeg(actualIsFrontState, 480, 640)
+        } else {
+            CameraOpticsCalculator.queryHardwareHorizontalFovDeg(
+                context = context,
+                isFrontCamera = actualIsFrontState,
+                frameWidth = detectResult.frameWidth,
+                frameHeight = detectResult.frameHeight,
+            )
+        }
+    }
+    val latestBaseFov by rememberUpdatedState(cachedBaseFov)
+    val latestDistanceZoneLabel by rememberUpdatedState(activeDistanceZone.label)
+
+    // Tự động thích ứng Zoom & chế độ xử lý theo đúng khoảng cách thực (Gần <1m, Trung 1-2m, Xa >=2m)
+    LaunchedEffect(
+        detectResult,
+        qualityBadge,
+        settings.autoAdaptiveDistance,
+        maxSafeZoom,
+        cachedBaseFov,
+        enrollUiState.isActive,
+    ) {
+        if (enrollUiState.isActive || !settings.autoAdaptiveDistance || maxSafeZoom <= 1.05f) return@LaunchedEffect
+        if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) return@LaunchedEffect
+        val estDistM = CameraOpticsCalculator.computeSummary(
+            baseHorizontalFovDeg = cachedBaseFov,
+            frameWidth = detectResult.frameWidth,
+            frameHeight = detectResult.frameHeight,
+            zoomRatio = zoomRatio,
+            minFaceWidthPx = settings.minFaceWidthPx,
+            yunetMaxInputSide = settings.yunetMaxInputSide,
+            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+            isDigitalCrop = false,
+        ).estimatedFaceDistanceM
+        val decision = adaptiveDistance.update(
+            estimatedDistanceM = estDistM,
+            currentZoomRatio = zoomRatio,
+            maxSafeZoom = maxSafeZoom,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            tooCloseTriggered = (qualityBadge == "QUÁ GẦN"),
+        )
+        activeDistanceZone = decision.zone
+        if (decision.zoomChanged) {
+            applyCameraZoom(decision.recommendedZoom, true)
+        }
+    }
 
     // Theo dõi góc xoay vật lý của điện thoại (kể cả khi khóa xoay màn hình Auto-Rotate OFF)
     // để luôn dựng thẳng khuôn mặt cho YuNet / MiniFASNet / SFace khi người dùng quay ngang máy
@@ -255,10 +332,16 @@ fun CameraPreviewScreen(
         }
     }
 
-    LaunchedEffect(useFrontCamera, boundCameraProvider, boundPreview, boundImageAnalysis) {
+    LaunchedEffect(
+        useFrontCamera,
+        settings.captureResolution,
+        boundCameraProvider,
+        boundPreview,
+        boundAnalyzer,
+    ) {
         val provider = boundCameraProvider ?: return@LaunchedEffect
         val preview = boundPreview ?: return@LaunchedEffect
-        val analysis = boundImageAnalysis ?: return@LaunchedEffect
+        val analyzer = boundAnalyzer ?: return@LaunchedEffect
 
         val preferredSelector = if (useFrontCamera) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -291,10 +374,49 @@ fun CameraPreviewScreen(
         detectResult = DetectResult(emptyList(), 0, 0, 0.0)
         cameraResetToken.incrementAndGet()
 
+        val resMode = settings.captureResolution
+        val targetSize = Size(resMode.targetWidth, resMode.targetHeight)
+        val aspectStrategy = if (resMode == CaptureResolutionMode.SD_480P) {
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        } else {
+            // HD 720p (1280x720) & Full HD 1080p (1920x1080) dùng chuẩn 16:9 để CameraX không tự ép về 4:3 (1080x1440)
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        }
+        val fallbackRule = if (resMode == CaptureResolutionMode.FHD_1080P) {
+            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+        } else {
+            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+        }
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(ResolutionStrategy(targetSize, fallbackRule))
+            .build()
+        val newAnalysis = ImageAnalysis.Builder()
+            .setResolutionSelector(resolutionSelector)
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+        newAnalysis.setAnalyzer(analysisExecutor, analyzer)
+
+        runCatching { boundImageAnalysis?.clearAnalyzer() }
+        boundImageAnalysis = newAnalysis
+
         try {
             provider.unbindAll()
-            provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-            Log.i("CamX", "CameraX rebound OK | front=$nextIsFront")
+            val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, newAnalysis)
+            boundCamera = camera
+            val hwMaxZoom = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 1.0f
+            // Khóa trần zoom số an toàn <= 3.0x theo trần phần cứng camera
+            maxSafeZoom = min(hwMaxZoom, MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM).coerceAtLeast(1.0f)
+            zoomRatio = 1.0f
+            showZoomSlider = false
+            adaptiveDistance.reset()
+            activeDistanceZone = DistanceZone.NEAR
+            runCatching { camera.cameraControl.setZoomRatio(1.0f) }
+            pipeline.onZoomRatioChanged(1.0f)
+            Log.i(
+                "CamX",
+                "CameraX bound OK | front=$nextIsFront | target=${targetSize.width}x${targetSize.height} | hwMaxZoom=${"%.2f".format(hwMaxZoom)} -> safeMax=${"%.2f".format(maxSafeZoom)}"
+            )
         } catch (e: Exception) {
             Log.e("CamX", "CameraX rebind failed", e)
         }
@@ -368,31 +490,13 @@ fun CameraPreviewScreen(
                             it.surfaceProvider = previewView.surfaceProvider
                         }
 
-                        val resolutionSelector = ResolutionSelector.Builder()
-                            .setResolutionStrategy(
-                                ResolutionStrategy(
-                                    Size(640, 480),
-                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                                )
-                            )
-                            .build()
-
-                        val imageAnalysis = ImageAnalysis.Builder()
-                            .setResolutionSelector(resolutionSelector)
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-
-                        boundCameraProvider = cameraProvider
-                        boundPreview = preview
-                        boundImageAnalysis = imageAnalysis
-
                         var lastResetToken = cameraResetToken.get()
                         var lastCwSteps = 0
 
-                        imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                        val analyzer = ImageAnalysis.Analyzer { imageProxy ->
                             if (isDisposed.get()) {
                                 imageProxy.close()
-                                return@setAnalyzer
+                                return@Analyzer
                             }
                             val curToken = cameraResetToken.get()
                             if (curToken != lastResetToken) {
@@ -406,21 +510,23 @@ fun CameraPreviewScreen(
                                 Surface.ROTATION_270 -> Surface.ROTATION_270
                                 else -> Surface.ROTATION_0
                             }
-                            if (imageAnalysis.targetRotation != displayRotation) {
-                                imageAnalysis.targetRotation = displayRotation
+                            boundImageAnalysis?.let { activeAnalysis ->
+                                if (activeAnalysis.targetRotation != displayRotation) {
+                                    activeAnalysis.targetRotation = displayRotation
+                                }
                             }
 
                             val nowElapsed = SystemClock.elapsedRealtime()
                             if (pipeline.shouldSkipCameraFrame(nowElapsed)) {
                                 imageProxy.close()
-                                return@setAnalyzer
+                                return@Analyzer
                             }
 
                             try {
                                 val displayBgr = preprocessor.processToBgr(
                                     imageProxy = imageProxy,
                                     isFrontCamera = latestActualIsFront,
-                                ) ?: return@setAnalyzer
+                                ) ?: return@Analyzer
 
                                 val displayW = displayBgr.cols()
                                 val displayH = displayBgr.rows()
@@ -442,7 +548,9 @@ fun CameraPreviewScreen(
                                     effectiveLivenessEnabled = curSettings.livenessEnabled,
                                     evalSession = latestEvalSession,
                                     nowElapsedMs = nowElapsed,
-                                ) ?: return@setAnalyzer
+                                    baseHorizontalFovDeg = latestBaseFov,
+                                    distanceZoneLabel = latestDistanceZoneLabel,
+                                ) ?: return@Analyzer
 
                                 // Quy đổi ngược tọa độ bbox về hệ tọa độ hiển thị PreviewView nếu đã xoay dựng thẳng
                                 val uiDetect = if (cwSteps == 0) {
@@ -468,21 +576,23 @@ fun CameraPreviewScreen(
                                     }
                                 }
 
-                                detectResult = uiDetect
-                                labeledFaces = uiLabeledFaces
-                                matchResult = out.primaryMatch
-                                spoofResult = out.primarySpoof
-                                qualityBadge = out.primaryQualityBadge
-                                qualityHint = out.primaryQualityHint
-                                lastEmbedding = out.lastEmbedding
-                                lastEmbedMs = out.lastEmbedMs
-                                liveFps = out.fps
-                                batteryTempC = out.batteryTempC
-                                thermalMode = out.thermalDisplayLabel
-                                activeBackendLabel = out.activeBackendLabel
-
-                                if (out.enrollUiState != null) {
-                                    enrollUiState = out.enrollUiState
+                                ContextCompat.getMainExecutor(ctx).execute {
+                                    if (isDisposed.get()) return@execute
+                                    detectResult = uiDetect
+                                    labeledFaces = uiLabeledFaces
+                                    matchResult = out.primaryMatch
+                                    spoofResult = out.primarySpoof
+                                    qualityBadge = out.primaryQualityBadge
+                                    qualityHint = out.primaryQualityHint
+                                    lastEmbedding = out.lastEmbedding
+                                    lastEmbedMs = out.lastEmbedMs
+                                    liveFps = out.fps
+                                    if (batteryTempC != out.batteryTempC) batteryTempC = out.batteryTempC
+                                    if (thermalMode != out.thermalDisplayLabel) thermalMode = out.thermalDisplayLabel
+                                    if (activeBackendLabel != out.activeBackendLabel) activeBackendLabel = out.activeBackendLabel
+                                    if (out.enrollUiState != null) {
+                                        enrollUiState = out.enrollUiState
+                                    }
                                 }
                                 if (out.completedEnrollSamples != null) {
                                     val target = updatingPersonTarget
@@ -520,6 +630,10 @@ fun CameraPreviewScreen(
                                 imageProxy.close()
                             }
                         }
+
+                        boundPreview = preview
+                        boundAnalyzer = analyzer
+                        boundCameraProvider = cameraProvider
                     }, ContextCompat.getMainExecutor(ctx))
 
                     previewView
@@ -622,15 +736,55 @@ fun CameraPreviewScreen(
                     }
                 },
                 useGpuBackend = settings.useGpuBackend,
+                useInt8SFace = settings.useInt8SFace,
                 activeBackendLabel = activeBackendLabel,
                 onToggleComputeMode = {
                     val next = !settings.useGpuBackend
                     AppSettingsStore.update(context) { it.copy(useGpuBackend = next) }
                     activeBackendLabel = if (next) "Đang chuyển GPU..." else "Đang chuyển CPU..."
                 },
+                onTogglePrecision = {
+                    val next = !settings.useInt8SFace
+                    AppSettingsStore.update(context) { it.copy(useInt8SFace = next) }
+                    activeBackendLabel = if (next) "Đang chuyển INT8..." else "Đang chuyển FP32..."
+                },
                 fps = liveFps,
                 batteryTempC = batteryTempC,
                 thermalMode = thermalMode,
+                opticsSummaryLine = remember(
+                    cachedBaseFov,
+                    detectResult.frameWidth,
+                    detectResult.frameHeight,
+                    detectResult.faces.firstOrNull()?.width,
+                    zoomRatio,
+                    settings.minFaceWidthPx,
+                    settings.fastDetectMode,
+                    thermalMode,
+                    activeDistanceZone,
+                    settings.autoAdaptiveDistance,
+                ) {
+                    if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) {
+                        null
+                    } else {
+                        val thermalKey = when {
+                            thermalMode.contains("HOT") -> "HOT"
+                            thermalMode.contains("WARM") -> "WARM"
+                            else -> "COOL"
+                        }
+                        CameraOpticsCalculator.computeSummary(
+                            baseHorizontalFovDeg = cachedBaseFov,
+                            frameWidth = detectResult.frameWidth,
+                            frameHeight = detectResult.frameHeight,
+                            zoomRatio = zoomRatio,
+                            minFaceWidthPx = settings.minFaceWidthPx,
+                            yunetMaxInputSide = settings.effectiveYunetInputSide(thermalKey),
+                            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+                            isDigitalCrop = false,
+                        ).toHudLine(
+                            zoneTag = if (settings.autoAdaptiveDistance) "AUTO:${activeDistanceZone.label}" else null
+                        )
+                    }
+                },
                 showDebug = showDebug,
                 onToggleDebug = { showDebug = !showDebug },
                 onEnrollSample = {
@@ -656,13 +810,44 @@ fun CameraPreviewScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             )
 
+            if (hasHardwareCamera && cameraErrorMessage == null) {
+                SmartZoomControlBar(
+                    zoomRatio = zoomRatio,
+                    maxSafeZoom = maxSafeZoom,
+                    hdRoiLabel = settings.captureResolution.shortLabel,
+                    onCycleResolution = {
+                        val nextRes = when (settings.captureResolution) {
+                            CaptureResolutionMode.FHD_1080P -> CaptureResolutionMode.HD_720P
+                            CaptureResolutionMode.HD_720P -> CaptureResolutionMode.SD_480P
+                            CaptureResolutionMode.SD_480P -> CaptureResolutionMode.FHD_1080P
+                        }
+                        AppSettingsStore.update(context) { it.copy(captureResolution = nextRes) }
+                    },
+                    autoEnabled = settings.autoAdaptiveDistance,
+                    autoZoneLabel = activeDistanceZone.label,
+                    onToggleAuto = {
+                        val nextAuto = !settings.autoAdaptiveDistance
+                        AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = nextAuto) }
+                        if (nextAuto) {
+                            adaptiveDistance.syncManualZoom(zoomRatio, SystemClock.elapsedRealtime() - 1_000L)
+                        }
+                    },
+                    showSlider = showZoomSlider,
+                    onToggleSlider = { showZoomSlider = !showZoomSlider },
+                    onSelectZoom = { target -> applyCameraZoom(target, false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 112.dp),
+                )
+            }
+
             CameraBottomDock(
                 personCount = persons.size,
                 historyCount = historyLogs.size,
                 evalSession = evalSession,
                 onOpenList = { showListDialog = true },
                 onOpenHistory = { showHistoryDialog = true },
-                onOpenSettings = { showSettingsDialog = true },
                 onOpenEval = { showEvalDialog = true },
                 onOpenLicense = { showLicenseDialog = true },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -671,15 +856,6 @@ fun CameraPreviewScreen(
 
         if (showLicenseDialog) {
             LicenseDialog(onDismiss = { showLicenseDialog = false })
-        }
-
-        if (showSettingsDialog) {
-            SettingsDialog(
-                settings = settings,
-                onUpdate = { transform -> AppSettingsStore.update(context, transform) },
-                onReset = { AppSettingsStore.resetDefaults(context) },
-                onDismiss = { showSettingsDialog = false },
-            )
         }
 
         if (showHistoryDialog) {
@@ -694,6 +870,7 @@ fun CameraPreviewScreen(
             EvalControlDialog(
                 currentSession = evalSession,
                 logPath = pipeline.evalLogFileName,
+                autoMetricsCsvPath = pipeline.runtimeMetricsCsvPath,
                 onUpdateAndClose = { updated ->
                     evalSession = updated
                     showEvalDialog = false
@@ -903,7 +1080,6 @@ internal fun CameraBottomDock(
     modifier: Modifier = Modifier,
     historyCount: Int = 0,
     onOpenHistory: (() -> Unit)? = null,
-    onOpenSettings: (() -> Unit)? = null,
 ) {
     val recTransition = rememberInfiniteTransition(label = "recPulse")
     val recAlpha by recTransition.animateFloat(
@@ -1008,28 +1184,7 @@ internal fun CameraBottomDock(
                 }
             }
 
-            // 3. Cài đặt ngưỡng T/M/khoảng cách
-            if (onOpenSettings != null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onOpenSettings)
-                ) {
-                    Text(
-                        text = "Cài đặt",
-                        color = Color(0xFFBAE6FD),
-                        fontSize = 11.2.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp),
-                    )
-                }
-            }
-
-            // 4. Eval CSV
+            // 3. Eval CSV
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = if (evalSession.isRecording) {

@@ -78,11 +78,14 @@ fun RecognitionInfoPanel(
     livenessEnabled: Boolean = true,
     onToggleLiveness: (() -> Unit)? = null,
     useGpuBackend: Boolean = false,
+    useInt8SFace: Boolean = false,
     activeBackendLabel: String = "ORT-XNNPACK",
     onToggleComputeMode: (() -> Unit)? = null,
+    onTogglePrecision: (() -> Unit)? = null,
     fps: Double = 0.0,
     batteryTempC: Float = 0f,
     thermalMode: String = "COOL",
+    opticsSummaryLine: String? = null,
 ) {
     val isSpoof = spoofResult != null && !spoofResult.isReal
     val showQualityHint = !isSpoof && qualityHint != null
@@ -176,10 +179,10 @@ fun RecognitionInfoPanel(
                                 matchResult?.isMatch == true -> MatchTextEmerald
                                 else -> Color.White
                             },
-                            fontSize = if (isSpoof || showQualityHint) 16.sp else 19.sp,
-                            lineHeight = if (isSpoof || showQualityHint) 20.sp else 23.sp,
+                            fontSize = if (isSpoof || showQualityHint) 15.sp else 19.sp,
+                            lineHeight = if (isSpoof || showQualityHint) 19.sp else 23.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = if (isSpoof || showQualityHint) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
@@ -231,7 +234,7 @@ fun RecognitionInfoPanel(
             }
 
             // Quy tắc TC4: CHỈ hiển thị cosine similarity thô, KHÔNG nhân 100, KHÔNG dùng "%"
-            if (!isSpoof && matchResult?.top1Id != null) {
+            if (!isSpoof && !showQualityHint && matchResult?.top1Id != null) {
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val animatedScore by animateFloatAsState(
@@ -587,6 +590,34 @@ fun RecognitionInfoPanel(
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                            if (onTogglePrecision != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (useInt8SFace) {
+                                        Color(0xFF10B981).copy(alpha = 0.28f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.12f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (useInt8SFace) Color(0xFF34D399) else Color.White.copy(alpha = 0.24f),
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onTogglePrecision),
+                                ) {
+                                    Text(
+                                        text = if (useInt8SFace) "INT8" else "FP32",
+                                        color = if (useInt8SFace) Color(0xFFA7F3D0) else Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = if (useGpuBackend) {
@@ -613,6 +644,16 @@ fun RecognitionInfoPanel(
                                 )
                             }
                         }
+                    }
+                    if (!opticsSummaryLine.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = opticsSummaryLine,
+                            color = Color(0xFF93C5FD),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 14.sp,
+                        )
                     }
                     if (matchResult != null) {
                         val top2Str = matchResult.top2Score?.let {
@@ -685,9 +726,15 @@ fun RecognitionInfoPanel(
                             value = String.format(Locale.US, "%.1f ms", embedMs),
                             modifier = Modifier.weight(1f),
                         )
+                        val matchMsVal = matchResult?.matchMs ?: 0.0
+                        val matchMsText = if (matchMsVal > 0.0 && matchMsVal < 0.05) {
+                            String.format(Locale.US, "%.3f ms", matchMsVal)
+                        } else {
+                            String.format(Locale.US, "%.2f ms", matchMsVal)
+                        }
                         LatencyBadge(
                             label = "match",
-                            value = String.format(Locale.US, "%.2f ms", matchResult?.matchMs ?: 0.0),
+                            value = matchMsText,
                             modifier = Modifier.weight(1f),
                         )
                     }

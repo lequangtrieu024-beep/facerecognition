@@ -42,7 +42,7 @@
   - nếu `gallery.size >= 2`: `margin = top1_score - top2_score >= M`.
   - Ngược lại trả về `"Unknown"`.
 - **Kiểm toán UI (`[TC4]`):** Đã rà soát toàn bộ mã nguồn `app/src/main/java/`:
-  - [RecognitionOverlayPanel.kt](../app/src/main/java/com/example/facerecognition/RecognitionOverlayPanel.kt) hiển thị đúng nhãn `"Tương đồng (cosine): %.3f (ngưỡng %.3f)"`.
+  - [RecognitionOverlayPanel.kt](../app/src/main/java/com/example/facerecognition/ui/overlay/RecognitionOverlayPanel.kt) hiển thị đúng nhãn `"Tương đồng (cosine): %.3f (ngưỡng %.3f)"`.
   - **Không** nhân 100, **không** dùng ký hiệu `%`, **không** dùng từ `"xác suất"` hay `"độ chính xác"` cho giá trị similarity.
   - Chế độ Debug (`top1 / top2 / margin / fps / det / emb / match / nhiệt độ`) có nút bật/tắt 1 chạm trên HUD để ẩn khi demo.
 
@@ -149,7 +149,7 @@
 - [x] `docs/licenses/yunet/` (`LICENSE`, `README.md`, `SHA256SUMS`, `SOURCE.txt`)
 - [x] `docs/licenses/sface/` (`LICENSE`, `README.md`, `SHA256SUMS`, `SOURCE.txt`)
 - [x] `docs/licenses/THIRD_PARTY_NOTICES.md`
-- [x] **Màn hình License ngay trong ứng dụng:** nút **License** trên thanh điều khiển mở [LicenseDialog.kt](../app/src/main/java/com/example/facerecognition/LicenseDialog.kt) hiển thị đầy đủ bản quyền, SHA-256 và các lưu ý pháp lý/đánh giá.
+- [x] **Màn hình License ngay trong ứng dụng:** nút **License** trên thanh điều khiển mở [LicenseDialog.kt](../app/src/main/java/com/example/facerecognition/ui/dialogs/LicenseDialog.kt) hiển thị đầy đủ bản quyền, SHA-256 và các lưu ý pháp lý/đánh giá.
 - **Lưu ý quan trọng:** Các con số benchmark trong model card (WIDER Face của YuNet, LFW `0.9940` của SFace) **không phải** độ chính xác của ứng dụng này; kết quả chỉ dựa trên dữ liệu tự đo ở Mục 4–6. Repo gốc `zhongyy/SFace` không có file LICENSE riêng, nên căn cứ pháp lý dựa vào tuyên bố Apache-2.0 của OpenCV Zoo (đã ghi rõ trong `THIRD_PARTY_NOTICES.md` và trong app).
 
 ---

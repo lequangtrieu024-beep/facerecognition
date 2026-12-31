@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF090D16)),
+                            .background(Color(0xFF009688)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text("Running ORT vs OpenCV benchmark (check Logcat: OrtBench)...", color = Color.White)

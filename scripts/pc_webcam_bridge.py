@@ -16,12 +16,14 @@ Sau đó mở app FaceRecognition trên XVN và bấm nút "Cam PC".
 from __future__ import annotations
 
 import argparse
+import json
 import platform
 import subprocess
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 
@@ -109,22 +111,44 @@ def open_webcam(cam_index: int, width: int, height: int) -> cv2.VideoCapture:
     )
 
 
-def make_handler(frame_buf: LatestFrameBuffer, port: int):
+def make_handler(frame_buf: LatestFrameBuffer, port: int, on_reconfigure):
     class WebcamHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             # Giam log rac moi frame
             pass
 
         def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0]
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/stream":
                 self._handle_stream()
             elif path == "/frame.jpg":
                 self._handle_single_frame()
+            elif path == "/config":
+                self._handle_config(parsed.query)
             elif path in ("/", "/status"):
                 self._handle_status()
             else:
                 self.send_error(404, "Not Found")
+
+        def _handle_config(self, query_str: str) -> None:
+            params = parse_qs(query_str)
+            try:
+                w = int(params.get("w", ["1280"])[0])
+                h = int(params.get("h", ["720"])[0])
+            except ValueError:
+                self.send_error(400, "Invalid width/height")
+                return
+            w = max(320, min(1920, w))
+            h = max(240, min(1080, h))
+            actual_w, actual_h = on_reconfigure(w, h)
+            payload = json.dumps({"width": actual_w, "height": actual_h}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
         def _handle_status(self) -> None:
             _, w, h = frame_buf.get_latest()
@@ -189,14 +213,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="PC Webcam MJPEG Bridge cho Android (XVN) qua adb reverse")
     parser.add_argument("--cam", type=int, default=0, help="Chi so webcam (mac dinh: 0)")
     parser.add_argument("--port", type=int, default=8080, help="Cong localhost (mac dinh: 8080)")
-    parser.add_argument("--width", type=int, default=640, help="Chieu rong frame (mac dinh: 640)")
-    parser.add_argument("--height", type=int, default=480, help="Chieu cao frame (mac dinh: 480)")
+    parser.add_argument("--width", type=int, default=1920, help="Chieu rong frame (mac dinh: 1920 Full HD)")
+    parser.add_argument("--height", type=int, default=1080, help="Chieu cao frame (mac dinh: 1080 Full HD)")
+    parser.add_argument("--hd", action="store_true", help="Ha xuong HD 1280x720")
+    parser.add_argument("--sd", action="store_true", help="Ha xuong 640x480 neu muon bang thong thap hon")
     parser.add_argument("--fps", type=float, default=20.0, help="FPS toi da gui sang Android (mac dinh: 20)")
-    parser.add_argument("--quality", type=int, default=80, help="Chat luong JPEG 1..100 (mac dinh: 80)")
+    parser.add_argument("--quality", type=int, default=85, help="Chat luong JPEG 1..100 (mac dinh: 85)")
     parser.add_argument("--no-mirror", action="store_true", help="Tat lat guong ngang")
     parser.add_argument("--serial", type=str, default=None, help="ADB serial cu the (bo trong = tat ca thiet bi)")
     parser.add_argument("--no-adb", action="store_true", help="Khong tu dong chay adb reverse")
     args = parser.parse_args()
+
+    if args.sd:
+        args.width, args.height = 640, 480
+    elif args.hd:
+        args.width, args.height = 1280, 720
 
     if not args.no_adb:
         setup_adb_reverse(args.port, args.serial)
@@ -209,13 +240,24 @@ def main() -> int:
 
     frame_buf = LatestFrameBuffer()
     stop_event = threading.Event()
+    cap_lock = threading.Lock()
     encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), max(30, min(95, args.quality))]
     min_interval = 1.0 / max(1.0, args.fps)
+
+    def reconfigure_resolution(req_w: int, req_h: int) -> tuple[int, int]:
+        with cap_lock:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, req_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
+            aw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            ah = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            print(f"[CAM] Doi do phan giai truc tiep: yeu cau {req_w}x{req_h} -> thuc te {aw}x{ah}")
+            return aw, ah
 
     def capture_loop() -> None:
         while not stop_event.is_set():
             t0 = time.monotonic()
-            ok, frame = cap.read()
+            with cap_lock:
+                ok, frame = cap.read()
             if not ok or frame is None:
                 time.sleep(0.03)
                 continue
@@ -232,7 +274,7 @@ def main() -> int:
     reader = threading.Thread(target=capture_loop, name="webcam-reader", daemon=True)
     reader.start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(frame_buf, args.port))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(frame_buf, args.port, reconfigure_resolution))
     server.daemon_threads = True
     print(f"[HTTP] Dang phat tai http://127.0.0.1:{args.port}/stream")
     print("[INFO] Mo app tren XVN -> bam nut 'Cam PC'. Nhan Ctrl+C de dung.")

@@ -3,6 +3,7 @@ package com.example.facerecognition.ai
 import android.content.Context
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.Rect
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceDetectorYN
@@ -67,18 +68,25 @@ class YuNetLiveDetector(
     scoreThreshold: Float = 0.65f,
     nmsThreshold: Float = 0.3f,
     topK: Int = 5000,
-    maxInputSide: Int = 416,
-    private val maxTrackedRows: Int = 3,
+    maxInputSide: Int = 480,
+    private val maxTrackedRows: Int = 5,
+    initialHighResRoi: Boolean = true,
 ) {
     private val lock = Any()
     private var isReleased = false
     private var maxInputSide: Int = maxInputSide.coerceIn(240, 640)
+    private var highResRoiEnabled: Boolean = initialHighResRoi
     private val detector: FaceDetectorYN
+    private val roiDetector: FaceDetectorYN
     private val bgrMat = Mat()
     private val resizedBgrMat = Mat()
+    private val roiCropMat = Mat()
     private val facesMat = Mat()
+    private val roiFacesMat = Mat()
     private var lastW = -1
     private var lastH = -1
+    private var lastRoiW = -1
+    private var lastRoiH = -1
 
     init {
         val modelFile = copyAssetIfNeeded(context, modelAssetName)
@@ -90,10 +98,23 @@ class YuNetLiveDetector(
             nmsThreshold,
             topK
         )
+        // Bộ detect phụ chuyên tinh chỉnh 5 landmarks ở độ phân giải gốc (High-Res ROI) cho mặt nhỏ 20-88px
+        roiDetector = FaceDetectorYN.create(
+            modelFile.absolutePath,
+            "",
+            Size(160.0, 160.0),
+            scoreThreshold,
+            nmsThreshold,
+            200
+        )
     }
 
     fun setMaxInputSide(newMaxInputSide: Int) = synchronized(lock) {
         maxInputSide = newMaxInputSide.coerceIn(240, 640)
+    }
+
+    fun setHighResRoiEnabled(enabled: Boolean) = synchronized(lock) {
+        highResRoiEnabled = enabled
     }
 
     fun detect(rgbaMat: Mat): DetectResult = synchronized(lock) {
@@ -104,8 +125,10 @@ class YuNetLiveDetector(
 
     /**
      * Phát hiện khuôn mặt trực tiếp trên ảnh BGR.
-     * Tự động thu nhỏ đầu vào theo [maxInputSide], sắp xếp khuôn mặt theo diện tích giảm dần
-     * (gần/lớn nhất lên đầu) và quy đổi ngược bbox + 5 landmarks cho tối đa [maxTrackedRows] mặt.
+     * - Tự động thu nhỏ đầu vào theo [maxInputSide] (320 / 384 / 480 px thích ứng nhiệt).
+     * - Khi [highResRoiEnabled] bật và ảnh gốc lớn hơn ảnh detect: tự crop ROI độ phân giải gốc
+     *   quanh tối đa 2 khuôn mặt nhỏ (< 88 px) để tinh chỉnh bbox + 5 landmarks cho SFace chính xác hơn.
+     * - Sắp xếp khuôn mặt theo diện tích giảm dần và xuất tối đa [maxTrackedRows] faceRow.
      */
     fun detectBgr(inputBgr: Mat): DetectResult = synchronized(lock) {
         if (isReleased) return DetectResult(emptyList(), inputBgr.cols(), inputBgr.rows(), 0.0)
@@ -152,13 +175,12 @@ class YuNetLiveDetector(
         }
 
         detector.detect(detectInput, facesMat)
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
         val invScaleX = origW.toFloat() / detW.toFloat()
         val invScaleY = origH.toFloat() / detH.toFloat()
 
         val rowCount = facesMat.rows()
-        val parsed = ArrayList<Pair<FaceBox, Int>>(rowCount)
+        val parsed = ArrayList<Pair<FaceBox, FloatArray>>(rowCount)
         val faceRows = ArrayList<Mat>(min(rowCount, maxTrackedRows))
 
         if (rowCount > 0) {
@@ -168,56 +190,55 @@ class YuNetLiveDetector(
 
             for (i in 0 until rowCount) {
                 val base = i * cols
-                val x = allData[base] * invScaleX
-                val y = allData[base + 1] * invScaleY
-                val bw = allData[base + 2] * invScaleX
-                val bh = allData[base + 3] * invScaleY
-                val score = allData[base + 14]
-                val landmarks = if (cols >= 15) {
-                    FaceLandmarks(
-                        rightEyeX = allData[base + 4] * invScaleX,
-                        rightEyeY = allData[base + 5] * invScaleY,
-                        leftEyeX = allData[base + 6] * invScaleX,
-                        leftEyeY = allData[base + 7] * invScaleY,
-                        noseX = allData[base + 8] * invScaleX,
-                        noseY = allData[base + 9] * invScaleY,
-                        rightMouthX = allData[base + 10] * invScaleX,
-                        rightMouthY = allData[base + 11] * invScaleY,
-                        leftMouthX = allData[base + 12] * invScaleX,
-                        leftMouthY = allData[base + 13] * invScaleY,
-                    )
-                } else {
-                    null
+                val scaledRow = FloatArray(cols)
+                val limitCoord = min(14, cols)
+                for (c in 0 until limitCoord) {
+                    val factor = if (c % 2 == 0) invScaleX else invScaleY
+                    scaledRow[c] = allData[base + c] * factor
                 }
-                parsed.add(FaceBox(x, y, bw, bh, score, landmarks) to i)
+                for (c in limitCoord until cols) {
+                    scaledRow[c] = allData[base + c]
+                }
+                val box = rowArrayToFaceBox(scaledRow)
+                parsed.add(box to scaledRow)
             }
 
             // Sắp xếp mặt lớn nhất (gần camera nhất) lên đầu
             parsed.sortByDescending { (box, _) -> box.width * box.height }
 
+            // High-Res ROI Pass 2: tinh chỉnh 5 landmarks ở độ phân giải gốc cho mặt nhỏ (< 88px)
+            if (highResRoiEnabled && scale < 0.99f && cols >= 15) {
+                var refinedCount = 0
+                val limit = min(parsed.size, maxTrackedRows)
+                for (rank in 0 until limit) {
+                    if (refinedCount >= MAX_ROI_REFINEMENTS_PER_FRAME) break
+                    val (coarseBox, _) = parsed[rank]
+                    if (coarseBox.width >= HIGH_RES_ROI_MIN_FACE_WIDTH_PX &&
+                        coarseBox.width < HIGH_RES_ROI_MAX_FACE_WIDTH_PX
+                    ) {
+                        val refined = refineSmallFaceInFullRes(inputBgr, coarseBox, cols)
+                        if (refined != null) {
+                            parsed[rank] = refined
+                        }
+                        refinedCount++
+                    }
+                }
+            }
+
             if (cols >= 15) {
                 val limit = min(parsed.size, maxTrackedRows)
                 for (rank in 0 until limit) {
-                    val srcIdx = parsed[rank].second
-                    val base = srcIdx * cols
-                    val scaledRow = FloatArray(cols)
-                    for (c in 0 until 14) {
-                        val factor = if (c % 2 == 0) invScaleX else invScaleY
-                        scaledRow[c] = allData[base + c] * factor
-                    }
-                    scaledRow[14] = allData[base + 14]
-                    for (c in 15 until cols) {
-                        scaledRow[c] = allData[base + c]
-                    }
+                    val rowData = parsed[rank].second
                     faceRows.add(
                         Mat(1, cols, CvType.CV_32FC1).apply {
-                            put(0, 0, scaledRow)
+                            put(0, 0, rowData)
                         }
                     )
                 }
             }
         }
 
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
         val sortedFaces = parsed.map { it.first }
         return DetectResult(
             faces = sortedFaces,
@@ -230,12 +251,106 @@ class YuNetLiveDetector(
         )
     }
 
+    /**
+     * Cắt vùng ROI có lề mở rộng quanh khuôn mặt nhỏ trực tiếp từ [inputBgr] full-res
+     * và chạy YuNet cục bộ (~4-8 ms) để tinh chỉnh bbox + 5 landmarks cho SFace.
+     */
+    private fun refineSmallFaceInFullRes(
+        inputBgr: Mat,
+        coarseBox: FaceBox,
+        expectedCols: Int,
+    ): Pair<FaceBox, FloatArray>? {
+        val origW = inputBgr.cols()
+        val origH = inputBgr.rows()
+        val bounds = computeHighResRoiBounds(coarseBox, origW, origH)
+        if (bounds.width < 32 || bounds.height < 32) return null
+
+        val roiRect = Rect(bounds.left, bounds.top, bounds.width, bounds.height)
+        val roiSubMat = inputBgr.submat(roiRect)
+        try {
+            // Sao chép sang buffer liên tục (contiguous) để FaceDetectorYN đọc đúng stride trên mọi bản OpenCV
+            roiSubMat.copyTo(roiCropMat)
+            if (bounds.width != lastRoiW || bounds.height != lastRoiH) {
+                roiDetector.inputSize = Size(bounds.width.toDouble(), bounds.height.toDouble())
+                lastRoiW = bounds.width
+                lastRoiH = bounds.height
+            }
+            roiDetector.detect(roiCropMat, roiFacesMat)
+            val n = roiFacesMat.rows()
+            val cols = roiFacesMat.cols()
+            if (n <= 0 || cols < 15) return null
+
+            val roiData = FloatArray(n * cols)
+            roiFacesMat.get(0, 0, roiData)
+
+            var bestPair: Pair<FaceBox, FloatArray>? = null
+            var bestIoU = 0.30f
+            for (i in 0 until n) {
+                val base = i * cols
+                val mappedRow = FloatArray(expectedCols)
+                val copyCols = min(cols, expectedCols)
+                for (c in 0 until min(14, copyCols)) {
+                    val v = roiData[base + c]
+                    mappedRow[c] = when {
+                        c == 0 -> v + bounds.left
+                        c == 1 -> v + bounds.top
+                        c == 2 || c == 3 -> v
+                        c % 2 == 0 -> v + bounds.left
+                        else -> v + bounds.top
+                    }
+                }
+                for (c in 14 until copyCols) {
+                    mappedRow[c] = roiData[base + c]
+                }
+                val candidateBox = rowArrayToFaceBox(mappedRow)
+                val iou = computeFaceIoU(coarseBox, candidateBox)
+                if (iou > bestIoU) {
+                    bestIoU = iou
+                    bestPair = candidateBox to mappedRow
+                }
+            }
+            return bestPair
+        } finally {
+            roiSubMat.release()
+        }
+    }
+
+    private fun rowArrayToFaceBox(row: FloatArray): FaceBox {
+        val landmarks = if (row.size >= 15) {
+            FaceLandmarks(
+                rightEyeX = row[4],
+                rightEyeY = row[5],
+                leftEyeX = row[6],
+                leftEyeY = row[7],
+                noseX = row[8],
+                noseY = row[9],
+                rightMouthX = row[10],
+                rightMouthY = row[11],
+                leftMouthX = row[12],
+                leftMouthY = row[13],
+            )
+        } else {
+            null
+        }
+        val score = if (row.size >= 15) row[14] else 0f
+        return FaceBox(
+            x = row[0],
+            y = row[1],
+            width = row[2],
+            height = row[3],
+            score = score,
+            landmarks = landmarks,
+        )
+    }
+
     fun release() = synchronized(lock) {
         if (isReleased) return
         isReleased = true
         bgrMat.release()
         resizedBgrMat.release()
+        roiCropMat.release()
         facesMat.release()
+        roiFacesMat.release()
     }
 
     private fun copyAssetIfNeeded(context: Context, assetName: String): File {
@@ -247,5 +362,39 @@ class YuNetLiveDetector(
             }
         }
         return outFile
+    }
+
+    companion object {
+        private const val HIGH_RES_ROI_MIN_FACE_WIDTH_PX = 16f
+        private const val HIGH_RES_ROI_MAX_FACE_WIDTH_PX = 68f
+        private const val MAX_ROI_REFINEMENTS_PER_FRAME = 1
+
+        /**
+         * Tính khung crop ROI quanh khuôn mặt nhỏ trên ảnh full-res (mở rộng [expandScale] lần,
+         * giữ kích thước trong [minSide]..[maxSide] để chạy YuNet cục bộ chỉ tốn ~4-8 ms).
+         */
+        fun computeHighResRoiBounds(
+            face: FaceBox,
+            imgW: Int,
+            imgH: Int,
+            expandScale: Float = 2.6f,
+            minSide: Int = 96,
+            maxSide: Int = 256,
+        ): CropBounds {
+            val safeW = imgW.coerceAtLeast(1)
+            val safeH = imgH.coerceAtLeast(1)
+            val cx = face.x + face.width * 0.5f
+            val cy = face.y + face.height * 0.5f
+            val side = (max(face.width, face.height) * expandScale)
+                .roundToInt()
+                .coerceIn(minSide, maxSide)
+                .coerceAtMost(min(safeW, safeH))
+            val half = side / 2
+            val left = (cx.roundToInt() - half).coerceIn(0, (safeW - side).coerceAtLeast(0))
+            val top = (cy.roundToInt() - half).coerceIn(0, (safeH - side).coerceAtLeast(0))
+            val right = (left + side - 1).coerceIn(left, safeW - 1)
+            val bottom = (top + side - 1).coerceIn(top, safeH - 1)
+            return CropBounds(left = left, top = top, right = right, bottom = bottom)
+        }
     }
 }

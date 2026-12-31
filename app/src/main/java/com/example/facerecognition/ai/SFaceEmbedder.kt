@@ -2,7 +2,10 @@ package com.example.facerecognition.ai
 
 import android.content.Context
 import android.util.Log
+import org.opencv.core.Core
 import org.opencv.core.Mat
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.FaceRecognizerSF
 import java.io.File
 import java.io.FileOutputStream
@@ -33,6 +36,8 @@ class SFaceEmbedder(
     private val lock = Any()
     private val recognizer: FaceRecognizerSF
     private val alignedFace = Mat()
+    private val blurredFace = Mat()
+    private val sharpenedFace = Mat()
     private val featureMat = Mat()
     private val byteScratch = ByteArray(112 * 112 * 3)
     private var ortSession: OrtModelSession? = null
@@ -96,15 +101,24 @@ class SFaceEmbedder(
 
     /**
      * Căn chỉnh khuôn mặt bằng 5 landmarks (alignCrop), lấy embedding 128 chiều và chuẩn hóa L2.
+     * Với khuôn mặt nhỏ ở xa ([faceWidthPx] trong 1..68 px), áp dụng Unsharp Mask nhẹ (1.35 / -0.35)
+     * sau alignCrop để khôi phục độ nét vùng mắt-mũi-miệng bị mờ khi phóng lên 112x112.
      */
-    fun extract(bgrMat: Mat, faceRow: Mat): EmbeddingResult = synchronized(lock) {
+    fun extract(bgrMat: Mat, faceRow: Mat, faceWidthPx: Float = 0f): EmbeddingResult = synchronized(lock) {
         if (isReleased) {
             return EmbeddingResult(embedding = FloatArray(0), embedMs = 0.0, norm = 0.0)
         }
         val startNs = System.nanoTime()
 
         recognizer.alignCrop(bgrMat, faceRow, alignedFace)
-        val raw = runInferenceWithFallback(alignedFace)
+        val inferenceInput = if (faceWidthPx > 0f && faceWidthPx < SMALL_FACE_SHARPEN_THRESHOLD_PX) {
+            Imgproc.GaussianBlur(alignedFace, blurredFace, Size(0.0, 0.0), 1.0)
+            Core.addWeighted(alignedFace, 1.35, blurredFace, -0.35, 0.0, sharpenedFace)
+            sharpenedFace
+        } else {
+            alignedFace
+        }
+        val raw = runInferenceWithFallback(inferenceInput)
 
         var sumSq = 0.0
         for (v in raw) sumSq += v * v
@@ -158,6 +172,8 @@ class SFaceEmbedder(
         ortSession?.close()
         ortSession = null
         alignedFace.release()
+        blurredFace.release()
+        sharpenedFace.release()
         featureMat.release()
     }
 
@@ -175,5 +191,6 @@ class SFaceEmbedder(
     companion object {
         const val MODEL_FP32_ASSET = "face_recognition_sface_2021dec.onnx"
         const val MODEL_INT8_ASSET = "face_recognition_sface_2021dec_int8.onnx"
+        private const val SMALL_FACE_SHARPEN_THRESHOLD_PX = 68f
     }
 }

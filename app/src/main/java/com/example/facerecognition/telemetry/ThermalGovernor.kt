@@ -40,7 +40,7 @@ class ThermalGovernor(
     )
 
     private val appContext = context.applicationContext
-    private val powerManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? PowerManager
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
     // Cache đường dẫn cảm biến sysfs tốt nhất (quét 1 lần khi cần fallback cho thiết bị không có pin)
@@ -202,24 +202,24 @@ class ThermalGovernor(
             isHot -> ThermalProfile(
                 label = "HOT",
                 batteryTempC = reading.tempC,
-                minFrameIntervalMs = 100L, // Trần ~10 FPS để hạ nhiệt
-                embedIntervalFrames = 15,
+                minFrameIntervalMs = 95L, // Trần ~10.5 FPS để hạ nhiệt
+                embedIntervalFrames = 16,
                 openCvThreads = minOf(2, maxCores),
                 sensorSource = reading.source,
             )
             isWarm -> ThermalProfile(
                 label = "WARM",
                 batteryTempC = reading.tempC,
-                minFrameIntervalMs = 85L, // Trần ~11.8 FPS, giảm tải CPU trung bình
-                embedIntervalFrames = 10,
+                minFrameIntervalMs = 65L, // Trần ~15.4 FPS, giữ mượt mà không nóng máy
+                embedIntervalFrames = 12,
                 openCvThreads = minOf(3, maxCores),
                 sensorSource = reading.source,
             )
             else -> ThermalProfile(
                 label = "COOL",
                 batteryTempC = reading.tempC,
-                minFrameIntervalMs = 45L, // Trần ~22 FPS khi máy mát cho mượt
-                embedIntervalFrames = 6,
+                minFrameIntervalMs = 28L, // Trần ~35 FPS khi máy mát cho mượt tối đa
+                embedIntervalFrames = 8,
                 openCvThreads = minOf(4, maxCores),
                 sensorSource = reading.source,
             )

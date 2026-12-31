@@ -1,5 +1,6 @@
 package com.example.facerecognition.ui.screens
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Log
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -67,30 +69,35 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
+import com.example.facerecognition.ai.AdaptiveDistanceController
 import com.example.facerecognition.ai.DetectResult
-import com.example.facerecognition.ai.FaceMatcher
+import com.example.facerecognition.ai.DistanceZone
 import com.example.facerecognition.ai.FaceRecognitionPipeline
 import com.example.facerecognition.ai.GalleryTemplate
 import com.example.facerecognition.ai.MatchResult
+import com.example.facerecognition.ai.MiniFASNetSpoofDetector
 import com.example.facerecognition.ai.SpoofResult
 import com.example.facerecognition.data.AppDatabase
 import com.example.facerecognition.data.AppSettingsStore
+import com.example.facerecognition.data.CaptureResolutionMode
 import com.example.facerecognition.data.EmbeddingConverter
 import com.example.facerecognition.data.GalleryBackupManager
 import com.example.facerecognition.data.PersonEntity
 import com.example.facerecognition.enrollment.EnrollmentUiState
+import com.example.facerecognition.media.CameraOpticsCalculator
+import com.example.facerecognition.media.DigitalZoomHelper
 import com.example.facerecognition.telemetry.EvalSession
 import com.example.facerecognition.ui.dialogs.EnrollNameDialog
 import com.example.facerecognition.ui.dialogs.EvalControlDialog
 import com.example.facerecognition.ui.dialogs.HistoryDialog
 import com.example.facerecognition.ui.dialogs.LicenseDialog
 import com.example.facerecognition.ui.dialogs.PersonListDialog
-import com.example.facerecognition.ui.dialogs.SettingsDialog
 import com.example.facerecognition.ui.overlay.ENROLL_POSE_STEPS
 import com.example.facerecognition.ui.overlay.EnrollmentGuideOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlayItem
 import com.example.facerecognition.ui.overlay.RecognitionInfoPanel
+import com.example.facerecognition.ui.overlay.SmartZoomControlBar
 
 const val DEFAULT_PC_WEBCAM_URL = "http://127.0.0.1:8080/stream"
 
@@ -258,6 +265,25 @@ fun PcWebcamScreen(
     var batteryTempC by remember { mutableFloatStateOf(initialThermal.batteryTempC) }
     var thermalMode by remember { mutableStateOf(initialThermal.displayLabel) }
     var showDebug by remember { mutableStateOf(true) }
+    var zoomRatio by remember { mutableFloatStateOf(1.0f) }
+    val latestZoomRatio by rememberUpdatedState(zoomRatio)
+    var showZoomSlider by remember { mutableStateOf(false) }
+    var rawSourceWidth by remember { mutableIntStateOf(0) }
+    val adaptiveDistance = remember { AdaptiveDistanceController() }
+    var activeDistanceZone by remember { mutableStateOf(DistanceZone.NEAR) }
+    val latestDistanceZoneLabel by rememberUpdatedState(activeDistanceZone.label)
+
+    val applyPcZoom: (Float, Boolean) -> Unit = { requested, fromAuto ->
+        val clamped = requested.coerceIn(1.0f, MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM)
+        zoomRatio = clamped
+        pipeline.onZoomRatioChanged(clamped, isDigitalCrop = true)
+        if (!fromAuto) {
+            adaptiveDistance.syncManualZoom(clamped, SystemClock.elapsedRealtime())
+            if (settings.autoAdaptiveDistance) {
+                AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = false) }
+            }
+        }
+    }
 
     var evalSession by remember { mutableStateOf(EvalSession(condition = "C9_pc_webcam")) }
     val latestEvalSession by rememberUpdatedState(evalSession)
@@ -267,25 +293,75 @@ fun PcWebcamScreen(
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var showEvalDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var enrollUiState by remember { mutableStateOf(EnrollmentUiState()) }
 
-    val latestJpegRef = remember { AtomicReference<ByteArray?>(null) }
+    val latestDecodedBitmapRef = remember { AtomicReference<Bitmap?>(null) }
     val isDisposed = remember { AtomicBoolean(false) }
     val pauseAnalysis = showEnrollDialog || showListDialog || showHistoryDialog ||
-        showSettingsDialog || showEvalDialog || showLicenseDialog
+        showEvalDialog || showLicenseDialog
     val latestPauseAnalysis by rememberUpdatedState(pauseAnalysis)
 
     LaunchedEffect(enrollUiState.isActive) {
         onEnrollmentActiveChanged(enrollUiState.isActive)
     }
 
-    LaunchedEffect(gallery, lastEmbedding, settings.thresholdT, settings.marginM) {
-        val emb = lastEmbedding
-        if (emb != null) {
-            matchResult = FaceMatcher.match(emb, gallery, settings.toMatchConfig())
+    // Tự động thích ứng Digital ROI Zoom theo đúng khoảng cách thực trên XVN (Gần <1m -> 1x, Trung 1-2m -> 1.5x, Xa >=2m -> 2x)
+    LaunchedEffect(
+        detectResult,
+        qualityBadge,
+        settings.autoAdaptiveDistance,
+        isConnected,
+        enrollUiState.isActive,
+    ) {
+        if (!isConnected || enrollUiState.isActive || !settings.autoAdaptiveDistance) return@LaunchedEffect
+        if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) return@LaunchedEffect
+        val estDistM = CameraOpticsCalculator.computeSummary(
+            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+            frameWidth = detectResult.frameWidth,
+            frameHeight = detectResult.frameHeight,
+            zoomRatio = zoomRatio,
+            minFaceWidthPx = settings.minFaceWidthPx,
+            yunetMaxInputSide = settings.yunetMaxInputSide,
+            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+            isDigitalCrop = true,
+        ).estimatedFaceDistanceM
+        val decision = adaptiveDistance.update(
+            estimatedDistanceM = estDistM,
+            currentZoomRatio = zoomRatio,
+            maxSafeZoom = MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            tooCloseTriggered = (qualityBadge == "QUÁ GẦN"),
+        )
+        activeDistanceZone = decision.zone
+        if (decision.zoomChanged) {
+            applyPcZoom(decision.recommendedZoom, true)
+        }
+    }
+
+    // Đồng bộ độ phân giải Full HD 1080p / HD 720p / 480p trực tiếp sang pc_webcam_bridge.py trên XVN
+    LaunchedEffect(isConnected, settings.captureResolution, streamUrl) {
+        if (!isConnected) return@LaunchedEffect
+        val mode = settings.captureResolution
+        withContext(Dispatchers.IO) {
+            try {
+                val base = streamUrl.substringBefore("/stream").trimEnd('/')
+                val configUrl = "$base/config?w=${mode.targetWidth}&h=${mode.targetHeight}"
+                val conn = (URL(configUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1_500
+                    readTimeout = 2_000
+                    requestMethod = "GET"
+                }
+                try {
+                    val code = conn.responseCode
+                    Log.i("PcWebcam", "Requested PC bridge ${mode.targetWidth}x${mode.targetHeight} -> HTTP $code")
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                Log.w("PcWebcam", "PC bridge /config skipped: ${e.message}")
+            }
         }
     }
 
@@ -309,14 +385,24 @@ fun PcWebcamScreen(
                             connectionStatus = "Đã kết nối Webcam PC"
                         },
                         onJpegFrame = { jpeg ->
-                            latestJpegRef.set(jpeg)
+                            // Giải mã JPEG đúng 1 lần duy nhất và chia sẻ cho cả Preview UI lẫn luồng phân tích AI (giảm 50% CPU decode trên XVN)
                             val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                             if (bmp != null) {
-                                if (frameWidth != bmp.width || frameHeight != bmp.height) {
-                                    frameWidth = bmp.width
-                                    frameHeight = bmp.height
+                                val srcW = bmp.width
+                                val displayBmp = DigitalZoomHelper.cropBitmapIfNeeded(bmp, latestZoomRatio)
+                                if (displayBmp !== bmp) {
+                                    bmp.recycle()
                                 }
-                                previewImage = bmp.asImageBitmap()
+                                latestDecodedBitmapRef.set(displayBmp)
+                                val imgBmp = displayBmp.asImageBitmap()
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (rawSourceWidth != srcW) rawSourceWidth = srcW
+                                    if (frameWidth != displayBmp.width || frameHeight != displayBmp.height) {
+                                        frameWidth = displayBmp.width
+                                        frameHeight = displayBmp.height
+                                    }
+                                    previewImage = imgBmp
+                                }
                             }
                         },
                     )
@@ -345,20 +431,14 @@ fun PcWebcamScreen(
                         continue
                     }
 
-                    val jpeg = latestJpegRef.getAndSet(null)
-                    if (jpeg == null) {
-                        delay(15.milliseconds)
+                    val bitmap = latestDecodedBitmapRef.getAndSet(null)
+                    if (bitmap == null || bitmap.isRecycled) {
+                        delay(10.milliseconds)
                         continue
                     }
 
                     val frameStartElapsed = SystemClock.elapsedRealtime()
-                    val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-                    if (bitmap == null) {
-                        delay(15.milliseconds)
-                        continue
-                    }
-
-                    var minIntervalMs = 45L
+                    var minIntervalMs = 28L
                     try {
                         Utils.bitmapToMat(bitmap, rgbaMat)
                         Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
@@ -369,24 +449,27 @@ fun PcWebcamScreen(
                             effectiveLivenessEnabled = latestPcLiveness,
                             evalSession = latestEvalSession,
                             nowElapsedMs = frameStartElapsed,
+                            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+                            distanceZoneLabel = latestDistanceZoneLabel,
                         )
                         if (out != null) {
                             minIntervalMs = out.minFrameIntervalMs
-                            detectResult = out.detectResult
-                            labeledFaces = out.labeledFaces
-                            matchResult = out.primaryMatch
-                            spoofResult = out.primarySpoof
-                            qualityBadge = out.primaryQualityBadge
-                            qualityHint = out.primaryQualityHint
-                            lastEmbedding = out.lastEmbedding
-                            lastEmbedMs = out.lastEmbedMs
-                            liveFps = out.fps
-                            batteryTempC = out.batteryTempC
-                            thermalMode = out.thermalDisplayLabel
-                            activeBackendLabel = out.activeBackendLabel
-
-                            if (out.enrollUiState != null) {
-                                enrollUiState = out.enrollUiState
+                            withContext(Dispatchers.Main.immediate) {
+                                detectResult = out.detectResult
+                                labeledFaces = out.labeledFaces
+                                matchResult = out.primaryMatch
+                                spoofResult = out.primarySpoof
+                                qualityBadge = out.primaryQualityBadge
+                                qualityHint = out.primaryQualityHint
+                                lastEmbedding = out.lastEmbedding
+                                lastEmbedMs = out.lastEmbedMs
+                                liveFps = out.fps
+                                if (batteryTempC != out.batteryTempC) batteryTempC = out.batteryTempC
+                                if (thermalMode != out.thermalDisplayLabel) thermalMode = out.thermalDisplayLabel
+                                if (activeBackendLabel != out.activeBackendLabel) activeBackendLabel = out.activeBackendLabel
+                                if (out.enrollUiState != null) {
+                                    enrollUiState = out.enrollUiState
+                                }
                             }
                             if (out.completedEnrollSamples != null) {
                                 val target = updatingPersonTarget
@@ -418,8 +501,6 @@ fun PcWebcamScreen(
                         throw e
                     } catch (e: Exception) {
                         Log.e("PcWebcam", "Analyze frame failed", e)
-                    } finally {
-                        bitmap.recycle()
                     }
 
                     val elapsed = SystemClock.elapsedRealtime() - frameStartElapsed
@@ -602,15 +683,52 @@ fun PcWebcamScreen(
                     if (!pcLivenessEnabled) spoofResult = null
                 },
                 useGpuBackend = settings.useGpuBackend,
+                useInt8SFace = settings.useInt8SFace,
                 activeBackendLabel = activeBackendLabel,
                 onToggleComputeMode = {
                     val next = !settings.useGpuBackend
                     AppSettingsStore.update(context) { it.copy(useGpuBackend = next) }
                     activeBackendLabel = if (next) "Đang chuyển GPU..." else "Đang chuyển CPU..."
                 },
+                onTogglePrecision = {
+                    val next = !settings.useInt8SFace
+                    AppSettingsStore.update(context) { it.copy(useInt8SFace = next) }
+                    activeBackendLabel = if (next) "Đang chuyển INT8..." else "Đang chuyển FP32..."
+                },
                 fps = liveFps,
                 batteryTempC = batteryTempC,
                 thermalMode = thermalMode,
+                opticsSummaryLine = remember(
+                    detectResult.frameWidth,
+                    detectResult.frameHeight,
+                    detectResult.faces.firstOrNull()?.width,
+                    zoomRatio,
+                    settings.minFaceWidthPx,
+                    settings.fastDetectMode,
+                    thermalMode,
+                ) {
+                    if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) {
+                        null
+                    } else {
+                        val thermalKey = when {
+                            thermalMode.contains("HOT") -> "HOT"
+                            thermalMode.contains("WARM") -> "WARM"
+                            else -> "COOL"
+                        }
+                        CameraOpticsCalculator.computeSummary(
+                            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+                            frameWidth = detectResult.frameWidth,
+                            frameHeight = detectResult.frameHeight,
+                            zoomRatio = zoomRatio,
+                            minFaceWidthPx = settings.minFaceWidthPx,
+                            yunetMaxInputSide = settings.effectiveYunetInputSide(thermalKey),
+                            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+                            isDigitalCrop = true,
+                        ).toHudLine(
+                            zoneTag = if (settings.autoAdaptiveDistance) "AUTO:${activeDistanceZone.label}" else null
+                        )
+                    }
+                },
                 showDebug = showDebug,
                 onToggleDebug = { showDebug = !showDebug },
                 onEnrollSample = {
@@ -636,13 +754,48 @@ fun PcWebcamScreen(
                 modifier = Modifier.align(Alignment.TopStart),
             )
 
+            if (isConnected) {
+                SmartZoomControlBar(
+                    zoomRatio = zoomRatio,
+                    maxSafeZoom = MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM,
+                    hdRoiLabel = when {
+                        rawSourceWidth >= 1800 -> "1080p"
+                        rawSourceWidth >= 1000 -> "720p"
+                        else -> settings.captureResolution.shortLabel
+                    },
+                    onCycleResolution = {
+                        val nextRes = when (settings.captureResolution) {
+                            CaptureResolutionMode.FHD_1080P -> CaptureResolutionMode.HD_720P
+                            CaptureResolutionMode.HD_720P -> CaptureResolutionMode.SD_480P
+                            CaptureResolutionMode.SD_480P -> CaptureResolutionMode.FHD_1080P
+                        }
+                        AppSettingsStore.update(context) { it.copy(captureResolution = nextRes) }
+                    },
+                    autoEnabled = settings.autoAdaptiveDistance,
+                    autoZoneLabel = activeDistanceZone.label,
+                    onToggleAuto = {
+                        val nextAuto = !settings.autoAdaptiveDistance
+                        AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = nextAuto) }
+                        if (nextAuto) {
+                            adaptiveDistance.syncManualZoom(zoomRatio, SystemClock.elapsedRealtime() - 1_000L)
+                        }
+                    },
+                    showSlider = showZoomSlider,
+                    onToggleSlider = { showZoomSlider = !showZoomSlider },
+                    onSelectZoom = { target -> applyPcZoom(target, false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 112.dp),
+                )
+            }
+
             CameraBottomDock(
                 personCount = persons.size,
                 historyCount = historyLogs.size,
                 evalSession = evalSession,
                 onOpenList = { showListDialog = true },
                 onOpenHistory = { showHistoryDialog = true },
-                onOpenSettings = { showSettingsDialog = true },
                 onOpenEval = { showEvalDialog = true },
                 onOpenLicense = { showLicenseDialog = true },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -651,15 +804,6 @@ fun PcWebcamScreen(
 
         if (showLicenseDialog) {
             LicenseDialog(onDismiss = { showLicenseDialog = false })
-        }
-
-        if (showSettingsDialog) {
-            SettingsDialog(
-                settings = settings,
-                onUpdate = { transform -> AppSettingsStore.update(context, transform) },
-                onReset = { AppSettingsStore.resetDefaults(context) },
-                onDismiss = { showSettingsDialog = false },
-            )
         }
 
         if (showHistoryDialog) {
@@ -674,6 +818,7 @@ fun PcWebcamScreen(
             EvalControlDialog(
                 currentSession = evalSession,
                 logPath = pipeline.evalLogFileName,
+                autoMetricsCsvPath = pipeline.runtimeMetricsCsvPath,
                 onUpdateAndClose = { updated ->
                     evalSession = updated
                     showEvalDialog = false

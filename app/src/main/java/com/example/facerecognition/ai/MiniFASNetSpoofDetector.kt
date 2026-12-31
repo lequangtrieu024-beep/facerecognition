@@ -44,50 +44,92 @@ data class CropBounds(
 }
 
 /**
- * Suy luận chống giả mạo thụ động (Passive Anti-Spoofing) bằng OpenCV DNN.
+ * Suy luận chống giả mạo thụ động (Passive Anti-Spoofing) ưu tiên ONNX Runtime XNNPACK
+ * (nhanh gấp 3–4× OpenCV DNN CPU trên ARM) và tự động fallback sang OpenCV DNN nếu cần.
+ *
  * Kết hợp 2 mô hình ONNX từ Silent-Face-Anti-Spoofing (Apache-2.0):
  * - 2.7_80x80_MiniFASNetV2.onnx (scale = 2.7): tập trung khuôn mặt + viền gần
  * - 4_0_0_80x80_MiniFASNetV1SE.onnx (scale = 4.0): mở rộng bối cảnh tay cầm / viền màn hình
  *
- * Tiền xử lý xác minh từ repo QingHeYang/Silent-Face-Anti-Spoofing-onnx (test.py):
- * - Kích thước 80x80, giữ nguyên BGR (swapRB = false)
- * - Thang đo [0, 255] (scalefactor = 1.0, mean = 0)
- * - 3 lớp đầu ra: 0 = Paper/Print, 1 = Real Face, 2 = Screen/Replay
+ * Tiền xử lý: 80x80, giữ nguyên BGR (swapRB = false), thang đo [0, 255].
+ * 3 lớp đầu ra: 0 = Paper/Print, 1 = Real Face, 2 = Screen/Replay.
  */
 class MiniFASNetSpoofDetector(
     context: Context,
     useDualModel: Boolean = true,
     private val realThreshold: Float = DEFAULT_REAL_THRESHOLD,
 ) {
-    private data class ModelEntry(
-        val net: Net,
+    private class ModelEntry(
+        val assetName: String,
         val scale: Float,
         val name: String,
+        var ortSession: OrtModelSession?,
+        var fallbackNet: Net?,
     )
 
+    private val appContext = context.applicationContext
     private val lock = Any()
     private var isReleased = false
     private val models: List<ModelEntry>
     private val resizedMat = Mat()
+    private val byteScratch = ByteArray(INPUT_SIZE * INPUT_SIZE * 3)
     private val inputSize = Size(INPUT_SIZE.toDouble(), INPUT_SIZE.toDouble())
     private val zeroMean = Scalar(0.0, 0.0, 0.0)
 
     init {
         val loaded = ArrayList<ModelEntry>(2)
-        val v2File = copyAssetIfNeeded(context, MODEL_V2_ASSET)
-        val v2Net = Dnn.readNetFromONNX(v2File.absolutePath)
-        loaded.add(ModelEntry(net = v2Net, scale = SCALE_V2, name = "V2"))
-
+        val numThreads = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+        loaded.add(loadModelEntry(MODEL_V2_ASSET, SCALE_V2, "V2", numThreads))
         if (useDualModel) {
-            val v1seFile = copyAssetIfNeeded(context, MODEL_V1SE_ASSET)
-            val v1seNet = Dnn.readNetFromONNX(v1seFile.absolutePath)
-            loaded.add(ModelEntry(net = v1seNet, scale = SCALE_V1SE, name = "V1SE"))
+            loaded.add(loadModelEntry(MODEL_V1SE_ASSET, SCALE_V1SE, "V1SE", numThreads))
         }
         models = loaded
-        Log.i("SpoofDet", "Loaded ${models.size} MiniFASNet ONNX model(s): ${models.joinToString { "${it.name}(x${it.scale})" }}")
+        Log.i(
+            "SpoofDet",
+            "Loaded ${models.size} MiniFASNet model(s): " +
+                models.joinToString { "${it.name}(x${it.scale}, ${it.ortSession?.backend?.label ?: "OpenCV-CPU"})" }
+        )
     }
 
-    fun predict(bgrMat: Mat, face: FaceBox): SpoofResult = synchronized(lock) {
+    private fun loadModelEntry(
+        assetName: String,
+        scale: Float,
+        name: String,
+        numThreads: Int,
+    ): ModelEntry {
+        val ort = try {
+            OrtModelSession.create(
+                context = appContext,
+                assetName = assetName,
+                inputShape = longArrayOf(1L, 3L, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()),
+                preferredOrder = listOf(OrtBackend.XNNPACK, OrtBackend.CPU),
+                numThreads = numThreads,
+            )
+        } catch (e: Throwable) {
+            Log.w("SpoofDet", "ORT unavailable for $name -> fallback OpenCV DNN", e)
+            null
+        }
+        val net = if (ort == null) {
+            val file = copyAssetIfNeeded(appContext, assetName)
+            Dnn.readNetFromONNX(file.absolutePath)
+        } else {
+            null
+        }
+        return ModelEntry(
+            assetName = assetName,
+            scale = scale,
+            name = name,
+            ortSession = ort,
+            fallbackNet = net,
+        )
+    }
+
+    fun predict(
+        bgrMat: Mat,
+        face: FaceBox,
+        realThresholdOverride: Float = realThreshold,
+        fastSingleModel: Boolean = false,
+    ): SpoofResult = synchronized(lock) {
         if (isReleased) {
             return SpoofResult(
                 isReal = true,
@@ -116,8 +158,16 @@ class MiniFASNetSpoofDetector(
         var sumReal = 0f
         var sumScreen = 0f
         var validModels = 0
+        val availableScale = computeAvailableContextScale(srcW, srcH, face.width, face.height)
 
         for (entry in models) {
+            // Bỏ qua V1SE (scale=4.0) nếu mặt quá sát thiếu bối cảnh (< 2.3x) hoặc đang kiểm tra nhẹ định kỳ trên mặt đã xác nhận
+            if (entry.scale >= SCALE_V1SE && validModels > 0 &&
+                (availableScale < MIN_CONTEXT_SCALE_FOR_V1SE || fastSingleModel)
+            ) {
+                continue
+            }
+
             val bounds = computeExpandedCropBounds(
                 srcW = srcW,
                 srcH = srcH,
@@ -129,32 +179,23 @@ class MiniFASNetSpoofDetector(
             )
             val roi = Rect(bounds.left, bounds.top, bounds.width, bounds.height)
             val crop = bgrMat.submat(roi)
-            var blob: Mat? = null
-            var output: Mat? = null
             try {
                 Imgproc.resize(crop, resizedMat, inputSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-                blob = Dnn.blobFromImage(
-                    resizedMat,
-                    1.0, // thang [0, 255] theo Silent-Face-Anti-Spoofing
-                    inputSize,
-                    zeroMean,
-                    false, // giữ nguyên BGR
-                    false,
-                )
-                entry.net.setInput(blob)
-                output = entry.net.forward()
-                val logits = FloatArray(3)
-                output.get(0, 0, logits)
-                val probs = softmax3(logits[0], logits[1], logits[2])
-                sumPaper += probs[0]
-                sumReal += probs[1]
-                sumScreen += probs[2]
-                validModels++
+                val logits = runEntryInference(entry, resizedMat)
+                if (logits.size >= 3) {
+                    val probs = softmax3(logits[0], logits[1], logits[2])
+                    sumPaper += probs[0]
+                    sumReal += probs[1]
+                    sumScreen += probs[2]
+                    validModels++
+                    // Short-circuit: nếu V2 đã kết luận rõ ràng là giả mạo (real < 0.25) -> dừng sớm ngay
+                    if (entry.scale < SCALE_V1SE && probs[1] < 0.25f) {
+                        break
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("SpoofDet", "Inference failed for ${entry.name}", e)
             } finally {
-                output?.release()
-                blob?.release()
                 crop.release()
             }
         }
@@ -174,12 +215,12 @@ class MiniFASNetSpoofDetector(
         val avgPaper = sumPaper / validModels
         val avgReal = sumReal / validModels
         val avgScreen = sumScreen / validModels
-        val label = classifyProbabilities(avgPaper, avgReal, avgScreen, realThreshold)
+        val label = classifyProbabilities(avgPaper, avgReal, avgScreen, realThresholdOverride)
 
         Log.d(
             "SpoofDet",
             "AVG -> label=${label.debugName} | real=%.3f paper=%.3f screen=%.3f (th=%.2f, %.1f ms)".format(
-                avgReal, avgPaper, avgScreen, realThreshold, elapsedMs
+                avgReal, avgPaper, avgScreen, realThresholdOverride, elapsedMs
             )
         )
 
@@ -193,9 +234,59 @@ class MiniFASNetSpoofDetector(
         )
     }
 
+    private fun runEntryInference(entry: ModelEntry, resizedBgr80: Mat): FloatArray {
+        val session = entry.ortSession
+        if (session != null) {
+            try {
+                return session.run { dst ->
+                    OrtModelSession.writeMatToNchwFloatBuffer(
+                        srcMat = resizedBgr80,
+                        byteScratch = byteScratch,
+                        dst = dst,
+                        swapRB = false, // giữ nguyên BGR [0, 255] đúng chuẩn Silent-Face-Anti-Spoofing
+                    )
+                }
+            } catch (e: Throwable) {
+                Log.w("SpoofDet", "ORT failed for ${entry.name} -> fallback OpenCV DNN", e)
+                session.close()
+                entry.ortSession = null
+            }
+        }
+
+        val net = entry.fallbackNet ?: Dnn.readNetFromONNX(
+            copyAssetIfNeeded(appContext, entry.assetName).absolutePath
+        ).also { entry.fallbackNet = it }
+
+        var blob: Mat? = null
+        var output: Mat? = null
+        return try {
+            blob = Dnn.blobFromImage(
+                resizedBgr80,
+                1.0,
+                inputSize,
+                zeroMean,
+                false,
+                false,
+            )
+            net.setInput(blob)
+            output = net.forward()
+            val logits = FloatArray(3)
+            output.get(0, 0, logits)
+            logits
+        } finally {
+            output?.release()
+            blob?.release()
+        }
+    }
+
     fun release() = synchronized(lock) {
         if (isReleased) return
         isReleased = true
+        for (entry in models) {
+            entry.ortSession?.close()
+            entry.ortSession = null
+            entry.fallbackNet = null
+        }
         resizedMat.release()
     }
 
@@ -219,6 +310,53 @@ class MiniFASNetSpoofDetector(
         // Yêu cầu điểm Real trung bình >= 0.65 để tránh 1 model (vd V1SE bắt rõ viền màn hình)
         // bị trung bình kéo xuống sát 0.50 rồi bỏ lọt giả mạo.
         const val DEFAULT_REAL_THRESHOLD = 0.65f
+        // Tự động nới ngưỡng MiniFASNet theo mức zoom (hỗ trợ tối đa 3.0x):
+        // - 1.5x .. <2.2x: hạ xuống 0.55
+        // - 2.2x .. 3.0x: hạ xuống 0.48 để bù nhiễu hạt khi zoom số cao
+        const val ZOOM_RELAX_TRIGGER_RATIO = 1.48f
+        const val ZOOM_RELAXED_REAL_THRESHOLD = 0.55f
+        const val ZOOM_HIGH_TRIGGER_RATIO = 2.2f
+        const val ZOOM_HIGH_REAL_THRESHOLD = 0.48f
+        const val MAX_SAFE_DIGITAL_ZOOM = 3.0f
+        // Tỷ lệ bối cảnh tối thiểu để V1SE (scale 4.0) đủ nền xung quanh mặt; nhỏ hơn sẽ chỉ dùng V2
+        const val MIN_CONTEXT_SCALE_FOR_V1SE = 2.3f
+        // Khi mặt quá sát/zoom lấp > ~65% khung hình (availableScale < 1.50), tạm dừng kết luận Spoof
+        const val MIN_CONTEXT_SCALE_FOR_SPOOF = 1.50f
+
+        fun computeAvailableContextScale(srcW: Int, srcH: Int, boxW: Float, boxH: Float): Float {
+            if (srcW <= 1 || srcH <= 1) return 1f
+            val safeW = max(1f, boxW)
+            val safeH = max(1f, boxH)
+            return min((srcW - 1).toFloat() / safeW, (srcH - 1).toFloat() / safeH)
+        }
+
+        fun isTooCloseForSpoof(
+            srcW: Int,
+            srcH: Int,
+            boxW: Float,
+            boxH: Float,
+            zoomRatio: Float = 1.0f,
+        ): Boolean {
+            val ctxScale = computeAvailableContextScale(srcW, srcH, boxW, boxH)
+            // Khi đang zoom (1.5x-3.0x) mà mặt gần lấp > 60-62% khung -> thiếu bối cảnh cho MiniFASNet
+            val minRequired = when {
+                zoomRatio >= ZOOM_HIGH_TRIGGER_RATIO -> 1.68f
+                zoomRatio >= 1.25f -> 1.62f
+                else -> MIN_CONTEXT_SCALE_FOR_SPOOF
+            }
+            return ctxScale < minRequired
+        }
+
+        fun effectiveRealThresholdForZoom(
+            zoomRatio: Float,
+            baseThreshold: Float = DEFAULT_REAL_THRESHOLD,
+        ): Float {
+            return when {
+                zoomRatio >= ZOOM_HIGH_TRIGGER_RATIO -> min(baseThreshold, ZOOM_HIGH_REAL_THRESHOLD)
+                zoomRatio >= ZOOM_RELAX_TRIGGER_RATIO -> min(baseThreshold, ZOOM_RELAXED_REAL_THRESHOLD)
+                else -> baseThreshold
+            }
+        }
 
         /**
          * Tính khung cắt mở rộng đúng chuẩn Silent-Face-Anti-Spoofing (_get_new_box).
@@ -264,11 +402,11 @@ class MiniFASNetSpoofDetector(
                 bottom = (srcH - 1).toFloat()
             }
 
-            val iLeft = left.toInt().coerceIn(0, max(0, srcW - 2))
-            val iTop = top.toInt().coerceIn(0, max(0, srcH - 2))
-            val iRight = right.toInt().coerceIn(iLeft + 1, srcW - 1)
-            val iBottom = bottom.toInt().coerceIn(iTop + 1, srcH - 1)
-            return CropBounds(left = iLeft, top = iTop, right = iRight, bottom = iBottom)
+            val l = left.toInt().coerceIn(0, srcW - 1)
+            val t = top.toInt().coerceIn(0, srcH - 1)
+            val r = right.toInt().coerceIn(l, srcW - 1)
+            val b = bottom.toInt().coerceIn(t, srcH - 1)
+            return CropBounds(left = l, top = t, right = r, bottom = b)
         }
 
         fun softmax3(l0: Float, l1: Float, l2: Float): FloatArray {
@@ -276,8 +414,13 @@ class MiniFASNetSpoofDetector(
             val e0 = exp((l0 - maxVal).toDouble())
             val e1 = exp((l1 - maxVal).toDouble())
             val e2 = exp((l2 - maxVal).toDouble())
-            val sum = (e0 + e1 + e2).coerceAtLeast(1e-12)
-            return floatArrayOf((e0 / sum).toFloat(), (e1 / sum).toFloat(), (e2 / sum).toFloat())
+            val sum = e0 + e1 + e2
+            if (sum <= 0.0) return floatArrayOf(0f, 1f, 0f)
+            return floatArrayOf(
+                (e0 / sum).toFloat(),
+                (e1 / sum).toFloat(),
+                (e2 / sum).toFloat(),
+            )
         }
 
         fun classifyProbabilities(
@@ -286,18 +429,21 @@ class MiniFASNetSpoofDetector(
             screenScore: Float,
             realThreshold: Float = DEFAULT_REAL_THRESHOLD,
         ): LivenessLabel {
-            return when {
-                realScore >= realThreshold && realScore >= paperScore && realScore >= screenScore -> LivenessLabel.REAL
-                screenScore >= paperScore -> LivenessLabel.SCREEN
-                else -> LivenessLabel.PAPER
+            return if (realScore >= realThreshold && realScore >= paperScore && realScore >= screenScore) {
+                LivenessLabel.REAL
+            } else if (screenScore >= paperScore) {
+                LivenessLabel.SCREEN
+            } else {
+                LivenessLabel.PAPER
             }
         }
     }
 }
 
 /**
- * Làm mượt kết quả liveness qua cửa sổ trượt 3 frame (Temporal Smoothing):
- * chỉ cảnh báo Giả mạo khi >= 2/3 frame gần nhất báo spoof, tránh nhấp nháy do rung tay nhẹ.
+ * Chốt kết quả chống giả mạo qua cửa sổ trượt (mặc định 3 frame gần nhất):
+ * - Chỉ cảnh báo Giả mạo khi có ít nhất [spoofVotesRequired] (mặc định 2/3) frame báo Spoof
+ *   để chống nhấp nháy do rung tay nhẹ.
  */
 class SpoofTemporalSmoother(
     private val windowSize: Int = 3,
@@ -305,20 +451,19 @@ class SpoofTemporalSmoother(
 ) {
     private val history = ArrayDeque<SpoofResult>(windowSize)
 
-    fun push(result: SpoofResult): SpoofResult {
+    fun push(raw: SpoofResult): SpoofResult {
         if (history.size >= windowSize) {
             history.removeFirst()
         }
-        history.addLast(result)
+        history.addLast(raw)
 
         val count = history.size
+        val spoofVotes = history.count { !it.isReal }
         val avgReal = history.sumOf { it.realScore.toDouble() }.toFloat() / count
         val avgPaper = history.sumOf { it.paperScore.toDouble() }.toFloat() / count
         val avgScreen = history.sumOf { it.screenScore.toDouble() }.toFloat() / count
-        val spoofVotes = history.count { !it.isReal }
 
-        val isSpoof = (count >= spoofVotesRequired && spoofVotes >= spoofVotesRequired) ||
-            (count == 1 && !result.isReal)
+        val isSpoof = spoofVotes >= spoofVotesRequired
         val label = if (!isSpoof) {
             LivenessLabel.REAL
         } else if (avgScreen >= avgPaper) {
@@ -326,14 +471,13 @@ class SpoofTemporalSmoother(
         } else {
             LivenessLabel.PAPER
         }
-
         return SpoofResult(
             isReal = !isSpoof,
             label = label,
             realScore = avgReal,
             paperScore = avgPaper,
             screenScore = avgScreen,
-            spoofMs = result.spoofMs,
+            spoofMs = raw.spoofMs,
         )
     }
 

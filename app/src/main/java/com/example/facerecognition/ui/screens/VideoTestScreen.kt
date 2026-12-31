@@ -38,8 +38,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,18 +61,23 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
+import com.example.facerecognition.ai.AdaptiveDistanceController
 import com.example.facerecognition.ai.DetectResult
-import com.example.facerecognition.ai.FaceMatcher
+import com.example.facerecognition.ai.DistanceZone
 import com.example.facerecognition.ai.FaceRecognitionPipeline
 import com.example.facerecognition.ai.GalleryTemplate
 import com.example.facerecognition.ai.MatchResult
+import com.example.facerecognition.ai.MiniFASNetSpoofDetector
 import com.example.facerecognition.ai.SpoofResult
 import com.example.facerecognition.data.AppDatabase
 import com.example.facerecognition.data.AppSettingsStore
+import com.example.facerecognition.data.CaptureResolutionMode
 import com.example.facerecognition.data.EmbeddingConverter
 import com.example.facerecognition.data.GalleryBackupManager
 import com.example.facerecognition.data.PersonEntity
 import com.example.facerecognition.enrollment.EnrollmentUiState
+import com.example.facerecognition.media.CameraOpticsCalculator
+import com.example.facerecognition.media.DigitalZoomHelper
 import com.example.facerecognition.media.VideoPlayerController
 import com.example.facerecognition.media.computeScaledVideoSize
 import com.example.facerecognition.telemetry.EvalSession
@@ -79,12 +86,12 @@ import com.example.facerecognition.ui.dialogs.EvalControlDialog
 import com.example.facerecognition.ui.dialogs.HistoryDialog
 import com.example.facerecognition.ui.dialogs.LicenseDialog
 import com.example.facerecognition.ui.dialogs.PersonListDialog
-import com.example.facerecognition.ui.dialogs.SettingsDialog
 import com.example.facerecognition.ui.overlay.ENROLL_POSE_STEPS
 import com.example.facerecognition.ui.overlay.EnrollmentGuideOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlay
 import com.example.facerecognition.ui.overlay.FaceOverlayItem
 import com.example.facerecognition.ui.overlay.RecognitionInfoPanel
+import com.example.facerecognition.ui.overlay.SmartZoomControlBar
 
 @Composable
 fun VideoTestScreen(
@@ -144,6 +151,24 @@ fun VideoTestScreen(
     var batteryTempC by remember { mutableFloatStateOf(initialThermal.batteryTempC) }
     var thermalMode by remember { mutableStateOf(initialThermal.displayLabel) }
     var showDebug by remember { mutableStateOf(true) }
+    var zoomRatio by remember { mutableFloatStateOf(1.0f) }
+    val latestZoomRatio by rememberUpdatedState(zoomRatio)
+    var showZoomSlider by remember { mutableStateOf(false) }
+    val adaptiveDistance = remember { AdaptiveDistanceController() }
+    var activeDistanceZone by remember { mutableStateOf(DistanceZone.NEAR) }
+    val latestDistanceZoneLabel by rememberUpdatedState(activeDistanceZone.label)
+
+    val applyVideoZoom: (Float, Boolean) -> Unit = { requested, fromAuto ->
+        val clamped = requested.coerceIn(1.0f, MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM)
+        zoomRatio = clamped
+        pipeline.onZoomRatioChanged(clamped, isDigitalCrop = true)
+        if (!fromAuto) {
+            adaptiveDistance.syncManualZoom(clamped, SystemClock.elapsedRealtime())
+            if (settings.autoAdaptiveDistance) {
+                AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = false) }
+            }
+        }
+    }
 
     var evalSession by remember { mutableStateOf(EvalSession(condition = "C8_video")) }
     val latestEvalSession by rememberUpdatedState(evalSession)
@@ -153,7 +178,6 @@ fun VideoTestScreen(
     var showEnrollDialog by remember { mutableStateOf(false) }
     var showListDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var showEvalDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var enrollUiState by remember { mutableStateOf(EnrollmentUiState()) }
@@ -162,8 +186,40 @@ fun VideoTestScreen(
         onEnrollmentActiveChanged(enrollUiState.isActive)
     }
 
+    LaunchedEffect(
+        detectResult,
+        qualityBadge,
+        settings.autoAdaptiveDistance,
+        isPaused,
+        enrollUiState.isActive,
+    ) {
+        if (isPaused || enrollUiState.isActive || !settings.autoAdaptiveDistance) return@LaunchedEffect
+        if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) return@LaunchedEffect
+        val estDistM = CameraOpticsCalculator.computeSummary(
+            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+            frameWidth = detectResult.frameWidth,
+            frameHeight = detectResult.frameHeight,
+            zoomRatio = zoomRatio,
+            minFaceWidthPx = settings.minFaceWidthPx,
+            yunetMaxInputSide = settings.yunetMaxInputSide,
+            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+            isDigitalCrop = true,
+        ).estimatedFaceDistanceM
+        val decision = adaptiveDistance.update(
+            estimatedDistanceM = estDistM,
+            currentZoomRatio = zoomRatio,
+            maxSafeZoom = MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            tooCloseTriggered = (qualityBadge == "QUÁ GẦN"),
+        )
+        activeDistanceZone = decision.zone
+        if (decision.zoomChanged) {
+            applyVideoZoom(decision.recommendedZoom, true)
+        }
+    }
+
     val effectivePaused = isPaused || showEnrollDialog || showListDialog ||
-        showHistoryDialog || showSettingsDialog || showEvalDialog || showLicenseDialog
+        showHistoryDialog || showEvalDialog || showLicenseDialog
     val latestPaused by rememberUpdatedState(effectivePaused)
     val latestVideoWidth by rememberUpdatedState(videoWidth)
     val latestVideoHeight by rememberUpdatedState(videoHeight)
@@ -200,13 +256,6 @@ fun VideoTestScreen(
         playerController.setPaused(effectivePaused)
     }
 
-    LaunchedEffect(gallery, lastEmbedding, settings.thresholdT, settings.marginM) {
-        val emb = lastEmbedding
-        if (emb != null) {
-            matchResult = FaceMatcher.match(emb, gallery, settings.toMatchConfig())
-        }
-    }
-
     val isDisposed = remember { AtomicBoolean(false) }
 
     DisposableEffect(Unit) {
@@ -221,6 +270,7 @@ fun VideoTestScreen(
         var reusableBitmap: Bitmap? = null
         val rgbaMat = Mat()
         val bgrMat = Mat()
+        val zoomedBgrMat = Mat()
         var lastAnalyzedSeq = -1L
 
         try {
@@ -238,7 +288,8 @@ fun VideoTestScreen(
                     }
 
                     val frameStartElapsed = SystemClock.elapsedRealtime()
-                    val (sampleW, sampleH) = computeScaledVideoSize(latestVideoWidth, latestVideoHeight, maxSide = 480)
+                    val sampleMaxSide = latestSettings.captureResolution.videoMaxSide
+                    val (sampleW, sampleH) = computeScaledVideoSize(latestVideoWidth, latestVideoHeight, maxSide = sampleMaxSide)
                     val targetBitmap = reusableBitmap
                     val bitmap = if (targetBitmap == null || targetBitmap.width != sampleW || targetBitmap.height != sampleH) {
                         targetBitmap?.recycle()
@@ -256,36 +307,40 @@ fun VideoTestScreen(
                     }
                     lastAnalyzedSeq = currentSeq
 
-                    var minIntervalMs = 45L
+                    var minIntervalMs = 28L
                     try {
                         Utils.bitmapToMat(bitmap, rgbaMat)
                         Imgproc.cvtColor(rgbaMat, bgrMat, Imgproc.COLOR_RGBA2BGR)
                         val curSettings = latestSettings
+                        val workingBgr = DigitalZoomHelper.cropBgrMat(bgrMat, zoomedBgrMat, latestZoomRatio)
                         val out = pipeline.processBgrFrame(
-                            bgrMat = bgrMat,
+                            bgrMat = workingBgr,
                             gallery = latestGallery,
                             settings = curSettings,
                             effectiveLivenessEnabled = curSettings.livenessEnabled,
                             evalSession = latestEvalSession,
                             nowElapsedMs = frameStartElapsed,
+                            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+                            distanceZoneLabel = latestDistanceZoneLabel,
                         )
                         if (out != null) {
                             minIntervalMs = out.minFrameIntervalMs
-                            detectResult = out.detectResult
-                            labeledFaces = out.labeledFaces
-                            matchResult = out.primaryMatch
-                            spoofResult = out.primarySpoof
-                            qualityBadge = out.primaryQualityBadge
-                            qualityHint = out.primaryQualityHint
-                            lastEmbedding = out.lastEmbedding
-                            lastEmbedMs = out.lastEmbedMs
-                            liveFps = out.fps
-                            batteryTempC = out.batteryTempC
-                            thermalMode = out.thermalDisplayLabel
-                            activeBackendLabel = out.activeBackendLabel
-
-                            if (out.enrollUiState != null) {
-                                enrollUiState = out.enrollUiState
+                            withContext(Dispatchers.Main.immediate) {
+                                detectResult = out.detectResult
+                                labeledFaces = out.labeledFaces
+                                matchResult = out.primaryMatch
+                                spoofResult = out.primarySpoof
+                                qualityBadge = out.primaryQualityBadge
+                                qualityHint = out.primaryQualityHint
+                                lastEmbedding = out.lastEmbedding
+                                lastEmbedMs = out.lastEmbedMs
+                                liveFps = out.fps
+                                if (batteryTempC != out.batteryTempC) batteryTempC = out.batteryTempC
+                                if (thermalMode != out.thermalDisplayLabel) thermalMode = out.thermalDisplayLabel
+                                if (activeBackendLabel != out.activeBackendLabel) activeBackendLabel = out.activeBackendLabel
+                                if (out.enrollUiState != null) {
+                                    enrollUiState = out.enrollUiState
+                                }
                             }
                             if (out.completedEnrollSamples != null) {
                                 val target = updatingPersonTarget
@@ -331,6 +386,7 @@ fun VideoTestScreen(
         } finally {
             rgbaMat.release()
             bgrMat.release()
+            zoomedBgrMat.release()
             reusableBitmap?.recycle()
         }
     }
@@ -365,9 +421,14 @@ fun VideoTestScreen(
                     Modifier.fillMaxSize()
                 }
 
-                Box(modifier = containerModifier) {
+                Box(modifier = containerModifier.clipToBounds()) {
                     AndroidView(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = zoomRatio,
+                                scaleY = zoomRatio,
+                            ),
                         factory = { ctx ->
                             TextureView(ctx).apply {
                                 layoutParams = ViewGroup.LayoutParams(
@@ -459,15 +520,52 @@ fun VideoTestScreen(
                     if (!next) spoofResult = null
                 },
                 useGpuBackend = settings.useGpuBackend,
+                useInt8SFace = settings.useInt8SFace,
                 activeBackendLabel = activeBackendLabel,
                 onToggleComputeMode = {
                     val next = !settings.useGpuBackend
                     AppSettingsStore.update(context) { it.copy(useGpuBackend = next) }
                     activeBackendLabel = if (next) "Đang chuyển GPU..." else "Đang chuyển CPU..."
                 },
+                onTogglePrecision = {
+                    val next = !settings.useInt8SFace
+                    AppSettingsStore.update(context) { it.copy(useInt8SFace = next) }
+                    activeBackendLabel = if (next) "Đang chuyển INT8..." else "Đang chuyển FP32..."
+                },
                 fps = liveFps,
                 batteryTempC = batteryTempC,
                 thermalMode = thermalMode,
+                opticsSummaryLine = remember(
+                    detectResult.frameWidth,
+                    detectResult.frameHeight,
+                    detectResult.faces.firstOrNull()?.width,
+                    zoomRatio,
+                    settings.minFaceWidthPx,
+                    settings.fastDetectMode,
+                    thermalMode,
+                ) {
+                    if (detectResult.frameWidth <= 0 || detectResult.frameHeight <= 0) {
+                        null
+                    } else {
+                        val thermalKey = when {
+                            thermalMode.contains("HOT") -> "HOT"
+                            thermalMode.contains("WARM") -> "WARM"
+                            else -> "COOL"
+                        }
+                        CameraOpticsCalculator.computeSummary(
+                            baseHorizontalFovDeg = CameraOpticsCalculator.DEFAULT_PC_WEBCAM_FOV_DEG,
+                            frameWidth = detectResult.frameWidth,
+                            frameHeight = detectResult.frameHeight,
+                            zoomRatio = zoomRatio,
+                            minFaceWidthPx = settings.minFaceWidthPx,
+                            yunetMaxInputSide = settings.effectiveYunetInputSide(thermalKey),
+                            primaryFaceWidthPx = detectResult.faces.firstOrNull()?.width,
+                            isDigitalCrop = true,
+                        ).toHudLine(
+                            zoneTag = if (settings.autoAdaptiveDistance) "AUTO:${activeDistanceZone.label}" else null
+                        )
+                    }
+                },
                 showDebug = showDebug,
                 onToggleDebug = { showDebug = !showDebug },
                 onEnrollSample = {
@@ -493,13 +591,44 @@ fun VideoTestScreen(
                 modifier = Modifier.align(Alignment.TopStart),
             )
 
+            if (errorMessage == null) {
+                SmartZoomControlBar(
+                    zoomRatio = zoomRatio,
+                    maxSafeZoom = MiniFASNetSpoofDetector.MAX_SAFE_DIGITAL_ZOOM,
+                    hdRoiLabel = settings.captureResolution.shortLabel,
+                    onCycleResolution = {
+                        val nextRes = when (settings.captureResolution) {
+                            CaptureResolutionMode.FHD_1080P -> CaptureResolutionMode.HD_720P
+                            CaptureResolutionMode.HD_720P -> CaptureResolutionMode.SD_480P
+                            CaptureResolutionMode.SD_480P -> CaptureResolutionMode.FHD_1080P
+                        }
+                        AppSettingsStore.update(context) { it.copy(captureResolution = nextRes) }
+                    },
+                    autoEnabled = settings.autoAdaptiveDistance,
+                    autoZoneLabel = activeDistanceZone.label,
+                    onToggleAuto = {
+                        val nextAuto = !settings.autoAdaptiveDistance
+                        AppSettingsStore.update(context) { it.copy(autoAdaptiveDistance = nextAuto) }
+                        if (nextAuto) {
+                            adaptiveDistance.syncManualZoom(zoomRatio, SystemClock.elapsedRealtime() - 1_000L)
+                        }
+                    },
+                    showSlider = showZoomSlider,
+                    onToggleSlider = { showZoomSlider = !showZoomSlider },
+                    onSelectZoom = { target -> applyVideoZoom(target, false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 112.dp),
+                )
+            }
+
             CameraBottomDock(
                 personCount = persons.size,
                 historyCount = historyLogs.size,
                 evalSession = evalSession,
                 onOpenList = { showListDialog = true },
                 onOpenHistory = { showHistoryDialog = true },
-                onOpenSettings = { showSettingsDialog = true },
                 onOpenEval = { showEvalDialog = true },
                 onOpenLicense = { showLicenseDialog = true },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -508,15 +637,6 @@ fun VideoTestScreen(
 
         if (showLicenseDialog) {
             LicenseDialog(onDismiss = { showLicenseDialog = false })
-        }
-
-        if (showSettingsDialog) {
-            SettingsDialog(
-                settings = settings,
-                onUpdate = { transform -> AppSettingsStore.update(context, transform) },
-                onReset = { AppSettingsStore.resetDefaults(context) },
-                onDismiss = { showSettingsDialog = false },
-            )
         }
 
         if (showHistoryDialog) {
@@ -531,6 +651,7 @@ fun VideoTestScreen(
             EvalControlDialog(
                 currentSession = evalSession,
                 logPath = pipeline.evalLogFileName,
+                autoMetricsCsvPath = pipeline.runtimeMetricsCsvPath,
                 onUpdateAndClose = { updated ->
                     evalSession = updated
                     showEvalDialog = false

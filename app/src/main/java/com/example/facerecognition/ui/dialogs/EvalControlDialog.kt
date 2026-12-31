@@ -43,6 +43,7 @@ import com.example.facerecognition.telemetry.EvalSession
 fun EvalControlDialog(
     currentSession: EvalSession,
     logPath: String,
+    autoMetricsCsvPath: String = "",
     onUpdateAndClose: (EvalSession) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -251,13 +252,25 @@ fun EvalControlDialog(
                     color = Color.White.copy(alpha = 0.05f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "File: $logPath",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Eval CSV: $logPath",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (autoMetricsCsvPath.isNotBlank()) {
+                            Text(
+                                text = "Auto CSV (tự ghi): $autoMetricsCsvPath",
+                                color = Color(0xFF34D399),
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
